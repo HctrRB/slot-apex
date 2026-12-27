@@ -107,6 +107,8 @@ fn drain_input(
 fn log_to(root: &Path) {
     let logs = root.join("Logs");
     let _ = std::fs::create_dir_all(&logs);
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| slot::crash::keep_last_run(&logs, local_offset));
     let Ok(file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -117,6 +119,8 @@ fn log_to(root: &Path) {
     unsafe {
         libc::dup2(file.as_raw_fd(), 2);
     }
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(slot::crash::install);
 }
 
 fn wait_for_window(app: &AndroidApp, me: u64) -> bool {
@@ -191,6 +195,14 @@ fn gain_access(
             let _ = surface.swap();
         }
     }
+}
+
+fn local_offset(utc: i64) -> i64 {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&utc, &mut tm) }.is_null() {
+        return 0;
+    }
+    tm.tm_gmtoff
 }
 
 fn system_zone() -> Option<slot_store::Zone> {

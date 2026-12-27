@@ -19,9 +19,9 @@ pub mod card_log;
 pub mod cart_faces;
 pub mod core;
 pub mod core_picker;
-#[cfg(all(unix, not(target_os = "android")))]
+#[cfg(unix)]
 pub mod crash;
-#[cfg(any(not(unix), target_os = "android"))]
+#[cfg(not(unix))]
 pub mod crash {
     pub fn install() {}
 
