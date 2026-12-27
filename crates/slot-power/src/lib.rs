@@ -12,7 +12,8 @@ mod power;
 mod sim;
 
 pub use android::{
-    brightness_step, AndroidPlatform, BatteryReader, BrightnessSetter, OnlineCheck, VolumeSetter,
+    brightness_step, AndroidPlatform, BatteryReader, BrightnessSetter, OnlineCheck, RumblePulse,
+    VolumeSetter,
 };
 pub use device::{
     card_kernel_lines, card_mount_in, has_bit, motor_change, read_only, read_only_in,

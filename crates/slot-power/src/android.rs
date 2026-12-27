@@ -2,12 +2,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::device::{backlight_value, charge_at, first_dir, is_battery, read_number};
+use crate::device::{backlight_value, charge_at, first_dir, is_battery, motor_change, read_number};
 use crate::{Battery, Charge, LedState, Platform};
 
 pub type BatteryReader = Box<dyn Fn() -> Option<Battery> + Send>;
 pub type VolumeSetter = Box<dyn FnMut(u8) + Send>;
 pub type BrightnessSetter = Box<dyn FnMut(u8) + Send>;
+pub type RumblePulse = Box<dyn FnMut() + Send>;
 pub type OnlineCheck = Box<dyn Fn() -> bool + Send>;
 
 const ONLINE_EVERY: Duration = Duration::from_secs(1);
@@ -30,6 +31,8 @@ pub struct AndroidPlatform {
     reader: Option<BatteryReader>,
     volume: Option<VolumeSetter>,
     brightness: Option<BrightnessSetter>,
+    rumble: Option<RumblePulse>,
+    rumbling: bool,
     online: Option<OnlineCheck>,
     seen: Mutex<Option<(Instant, bool)>>,
 }
@@ -43,6 +46,8 @@ impl AndroidPlatform {
             reader: None,
             volume: None,
             brightness: None,
+            rumble: None,
+            rumbling: false,
             online: None,
             seen: Mutex::new(None),
         }
@@ -60,6 +65,11 @@ impl AndroidPlatform {
 
     pub fn with_brightness(mut self, setter: BrightnessSetter) -> Self {
         self.brightness = Some(setter);
+        self
+    }
+
+    pub fn with_rumble(mut self, pulse: RumblePulse) -> Self {
+        self.rumble = Some(pulse);
         self
     }
 
@@ -116,7 +126,17 @@ impl Platform for AndroidPlatform {
 
     fn set_clock(&mut self, _secs: i64) {}
 
-    fn set_rumble(&mut self, _strength: u16) {}
+    fn set_rumble(&mut self, strength: u16) {
+        let Some(pulse) = &mut self.rumble else {
+            return;
+        };
+        if let Some(on) = motor_change(strength, self.rumbling) {
+            if on {
+                pulse();
+            }
+            self.rumbling = on;
+        }
+    }
 
     fn set_system_brightness(&mut self, step: u8) {
         if let Some(set) = &mut self.brightness {

@@ -308,6 +308,10 @@ fn android_main(app: AndroidApp) {
     if let Some(setter) = access::brightness_setter(&app) {
         platform = platform.with_brightness(setter);
     }
+    match access::rumble_pulse(&app) {
+        Some(pulse) => platform = platform.with_rumble(pulse),
+        None => eprintln!("slot: no motor"),
+    }
     if let Some(check) = access::online_check(&app) {
         platform = platform.with_online(check);
     }

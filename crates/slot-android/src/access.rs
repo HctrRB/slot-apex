@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use android_activity::AndroidApp;
 use jni::objects::{JObject, JString};
 use jni::JavaVM;
-use slot_power::{Battery, BatteryReader, BrightnessSetter, Charge, OnlineCheck, VolumeSetter};
+use slot_power::{
+    Battery, BatteryReader, BrightnessSetter, Charge, OnlineCheck, RumblePulse, VolumeSetter,
+};
 
 const ALL_FILES: &str = "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION";
 const WRITE_SETTINGS: &str = "android.settings.action.MANAGE_WRITE_SETTINGS";
@@ -306,6 +308,86 @@ pub fn brightness_setter(app: &AndroidApp) -> Option<BrightnessSetter> {
         }
         if let Err(e) = set {
             eprintln!("slot: brightness: {e}");
+        }
+    }))
+}
+
+const USAGE_GAME: i32 = 14;
+const DEFAULT_AMPLITUDE: i32 = -1;
+const PULSE_MS: i64 = 200;
+
+struct Vibrator {
+    service: jni::objects::GlobalRef,
+    pulse: jni::objects::GlobalRef,
+    game: jni::objects::GlobalRef,
+}
+
+fn vibrator(env: &mut jni::JNIEnv, activity: &JObject) -> jni::errors::Result<Option<Vibrator>> {
+    let name = env.new_string("vibrator")?;
+    let service = env
+        .call_method(
+            activity,
+            "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            &[(&name).into()],
+        )?
+        .l()?;
+    if service.is_null() || !env.call_method(&service, "hasVibrator", "()Z", &[])?.z()? {
+        return Ok(None);
+    }
+    let pulse = env
+        .call_static_method(
+            "android/os/VibrationEffect",
+            "createOneShot",
+            "(JI)Landroid/os/VibrationEffect;",
+            &[PULSE_MS.into(), DEFAULT_AMPLITUDE.into()],
+        )?
+        .l()?;
+    let builder = env.new_object("android/media/AudioAttributes$Builder", "()V", &[])?;
+    env.call_method(
+        &builder,
+        "setUsage",
+        "(I)Landroid/media/AudioAttributes$Builder;",
+        &[USAGE_GAME.into()],
+    )?;
+    let game = env
+        .call_method(&builder, "build", "()Landroid/media/AudioAttributes;", &[])?
+        .l()?;
+    Ok(Some(Vibrator {
+        service: env.new_global_ref(service)?,
+        pulse: env.new_global_ref(pulse)?,
+        game: env.new_global_ref(game)?,
+    }))
+}
+
+fn vibrate(env: &mut jni::JNIEnv, vibrator: &Vibrator) -> jni::errors::Result<()> {
+    env.call_method(
+        vibrator.service.as_obj(),
+        "vibrate",
+        "(Landroid/os/VibrationEffect;Landroid/media/AudioAttributes;)V",
+        &[
+            vibrator.pulse.as_obj().into(),
+            vibrator.game.as_obj().into(),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn rumble_pulse(app: &AndroidApp) -> Option<RumblePulse> {
+    let found = with_activity(app, |env, activity| {
+        env.with_local_frame(16, |env| vibrator(env, activity))
+    })??;
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as *mut jni::sys::JavaVM) }.ok()?;
+    Some(Box::new(move || {
+        let Ok(mut env) = vm.attach_current_thread_permanently() else {
+            return;
+        };
+        let sent = env.with_local_frame(8, |env| vibrate(env, &found));
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        if let Err(e) = sent {
+            eprintln!("slot: rumble: {e}");
         }
     }))
 }
