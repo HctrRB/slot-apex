@@ -328,7 +328,7 @@ fn run<T: network::Transport + Send + 'static>(
         let stamp = config_stamp(&root, &config_path);
         let first_run = last_stamp.is_none();
         if last_stamp == Some(stamp) {
-            match controls.recv_timeout(Duration::from_millis(250)) {
+            match controls.recv_timeout(Duration::from_millis(500)) {
                 Ok(Control::Flush(done)) => {
                     done.store(true, Ordering::Release);
                 }
@@ -610,19 +610,73 @@ fn run<T: network::Transport + Send + 'static>(
                     warned_gap: false,
                 });
             }
-            match frames.recv_timeout(Duration::from_millis(5)) {
-                Ok(frame) => {
-                    evaluate(
-                        frame,
-                        &mut playing,
-                        &store,
-                        &notices,
-                        &mut unsaved,
-                        badges_enabled,
-                    );
+            if playing.is_none() && generation == 0 {
+                match controls.recv_timeout(Duration::from_millis(250)) {
+                    Ok(Control::Flush(done)) => {
+                        retry_unsaved(&mut unsaved, &store, &notices);
+                        done.store(true, Ordering::Release);
+                    }
+                    Ok(Control::Load(load)) => {
+                        generation = load.generation;
+                        last_load = Some(network::Load {
+                            generation: load.generation,
+                            path: load.path.clone(),
+                        });
+                        playing = None;
+                        *status.presence.lock().unwrap() = None;
+                        let dir = store.lock().unwrap().dir.clone();
+                        if storage::read::<storage::Auth>(&dir.join("auth.json")).is_ok() {
+                            if let Ok(hash) = library::hash(&dir, &load.path) {
+                                status.cached.fetch_add(1, Ordering::AcqRel);
+                                if let Ok((game, unlocked)) = storage::read::<(
+                                    storage::Game,
+                                    std::collections::BTreeSet<u32>,
+                                )>(
+                                    &dir.join(format!("{hash}.json"))
+                                ) {
+                                    if game.supported_console() {
+                                        let _ = cached_prepared.send(network::Prepared {
+                                            generation,
+                                            hash,
+                                            game,
+                                            unlocked,
+                                            cached: true,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        let _ = loads.send(Some(load));
+                    }
+                    Ok(Control::Unload(id)) if id == generation => {
+                        generation = 0;
+                        last_load = None;
+                        playing = None;
+                        *status.presence.lock().unwrap() = None;
+                        let _ = loads.send(None);
+                    }
+                    Ok(_) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                while let Ok(frame) = frames.try_recv() {
+                    let _ = frame.recycle.try_send(frame.ram);
+                }
+            } else {
+                match frames.recv_timeout(Duration::from_millis(5)) {
+                    Ok(frame) => {
+                        evaluate(
+                            frame,
+                            &mut playing,
+                            &store,
+                            &notices,
+                            &mut unsaved,
+                            badges_enabled,
+                        );
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
             }
             if presence_updated.elapsed() >= Duration::from_secs(1) {
                 *status.presence.lock().unwrap() = playing

@@ -67,6 +67,14 @@ wait_dev() {
 }
 
 wifi_up() {
+	if [ ! -d "$NET/wlan0" ]; then
+		RF_CTRL="${AGS_RF_CTRL:-/sys/class/misc/sunxi-wlan/rf-ctrl}"
+		if [ -d "$RF_CTRL" ]; then
+			[ -w "$RF_CTRL/power_state" ] && echo 1 > "$RF_CTRL/power_state" 2>/dev/null || true
+			[ -w "$RF_CTRL/scan_device" ] && echo 1 > "$RF_CTRL/scan_device" 2>/dev/null || true
+			${AGS_MODPROBE:-modprobe} 8821cs >/dev/null 2>&1 || true
+		fi
+	fi
 	wait_dev wlan0 40 || return 0
 	trace "wlan0 present"
 	$RFKILL unblock wifi 2>/dev/null || true

@@ -434,6 +434,13 @@ impl Shelf {
         self.held = None;
     }
 
+    pub fn is_animating(&self) -> bool {
+        self.held.is_some()
+            || self.vel.abs() > 0.001
+            || (self.scroll - self.scroll_target()).abs() > 0.001
+            || self.glints.iter().any(Option::is_some)
+    }
+
     pub fn tick(&mut self, now: Millis) {
         let Some((by, due, fired)) = self.held else {
             return;

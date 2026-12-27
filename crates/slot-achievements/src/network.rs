@@ -333,7 +333,12 @@ pub(crate) fn run(
     let mut rescanned = Instant::now();
     let mut badges = crate::badges::Queue::new(&dir);
     loop {
-        match loads.recv_timeout(Duration::from_millis(200)) {
+        let wait = if active.is_none() && library.is_empty() && !badges.pending() {
+            Duration::from_millis(1000)
+        } else {
+            Duration::from_millis(200)
+        };
+        match loads.recv_timeout(wait) {
             Ok(mut load) => {
                 while let Ok(newer) = loads.try_recv() {
                     load = newer;

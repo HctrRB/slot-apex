@@ -11654,6 +11654,53 @@ impl App {
         self.begin_power_off();
     }
 
+    /// True when the device is in lid-closed Doze and safe to enter kernel suspend-to-RAM.
+    pub fn can_hardware_suspend(&self) -> bool {
+        matches!(self.phase, Phase::Doze { .. })
+            && !self.shutting_down()
+            && !self.updating()
+            && !self.link_active()
+    }
+
+    /// Wakes the app after kernel suspend-to-RAM resumes because the lid opened.
+    pub fn wake_from_hardware_sleep(&mut self) {
+        self.wake();
+    }
+
+    /// True when the Shelf is completely static (no overlay, dialog, toast, or scroll animation)
+    /// and the compositor can sleep on input events to cut Mali-G31 GPU draw.
+    pub fn ui_can_idle_sleep(&self) -> bool {
+        matches!(self.phase, Phase::Shelf)
+            && self.core_picker.is_none()
+            && self.edit.is_none()
+            && self.game_menu.is_none()
+            && self.keyboard.is_none()
+            && self.fetch_art.is_none()
+            && self.studio.is_none()
+            && self.unwrap_scene.is_none()
+            && self.update.is_none()
+            && self.guide.is_none()
+            && self.shot_viewer.is_none()
+            && self.kid_prompt.is_none()
+            && self.invite.is_none()
+            && !self.repair_prompt
+            && self.reset_prompt.is_none()
+            && !self.delete_prompt
+            && !self.forget_prompt
+            && self.glide.is_none()
+            && self.leaving.is_none()
+            && self.press.is_none()
+            && self.held_dir.is_none()
+            && self.play_held.is_none()
+            && !self.shutting_down()
+            && !self.link_active()
+            && self.toast().is_none()
+            && !self
+                .shelves
+                .get(self.shelf_at)
+                .is_some_and(|(_, s)| s.is_animating())
+    }
+
     fn power_press(&mut self) {
         if std::mem::take(&mut self.woke_on_press) {
             return;

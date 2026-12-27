@@ -14,10 +14,10 @@ led_night_off() {
 }
 
 read_or() {
-	if [ -r "$1" ]; then
-		cat "$1" 2>/dev/null
+	if [ -r "$1" ] && read -r val < "$1" 2>/dev/null; then
+		printf '%s\n' "$val"
 	else
-		echo "$2"
+		printf '%s\n' "$2"
 	fi
 }
 

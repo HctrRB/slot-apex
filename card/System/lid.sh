@@ -9,6 +9,7 @@ TRACE="${AGS_TRACE:-$SD/Logs/ags-shutdown-trace.log}"
 CLOSED="${AGS_LID_CLOSED:-/run/slot-lid.closed}"
 UPTIME="${AGS_UPTIME:-/proc/uptime}"
 INTERVAL="${AGS_LID_INTERVAL:-5}"
+INTERVAL_OPEN="${AGS_LID_INTERVAL_OPEN:-${AGS_LID_INTERVAL:-10}}"
 GRACE="${AGS_LID_GRACE:-60}"
 RMMOD="${AGS_RMMOD:-rmmod}"
 SYNC="${AGS_SYNC:-sync}"
@@ -60,8 +61,10 @@ power_off() {
 }
 
 check() {
-	if [ "$(cat "$PSY/hallkey" 2>/dev/null)" != 0 ]; then
-		rm -f "$CLOSED"
+	hall=""
+	[ -r "$PSY/hallkey" ] && read -r hall < "$PSY/hallkey" 2>/dev/null || true
+	if [ "$hall" != 0 ]; then
+		[ -e "$CLOSED" ] && rm -f "$CLOSED"
 		return 1
 	fi
 	t="$(now)"
@@ -69,7 +72,9 @@ check() {
 		echo "$t" > "$CLOSED"
 		return 1
 	fi
-	shut=$((t - $(cat "$CLOSED")))
+	closed_at="$t"
+	[ -r "$CLOSED" ] && read -r closed_at < "$CLOSED" 2>/dev/null || closed_at="$t"
+	shut=$((t - closed_at))
 	[ "$shut" -ge $(($(minutes) * 60 + GRACE)) ] || return 1
 	rm -f "$CLOSED"
 	power_off "$shut"
@@ -82,7 +87,11 @@ once)
 loop)
 	while :; do
 		check && exit 0
-		sleep "$INTERVAL"
+		if [ -s "$CLOSED" ]; then
+			sleep "$INTERVAL"
+		else
+			sleep "$INTERVAL_OPEN"
+		fi
 	done
 	;;
 *)

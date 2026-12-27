@@ -1661,6 +1661,10 @@ impl Frontend {
         self.session.app()
     }
 
+    pub fn ring(&self) -> std::sync::Arc<crate::audio::Ring> {
+        self.session.ring()
+    }
+
     pub fn ds_overlay(&self) -> Option<&crate::overlay::DecodedOverlay> {
         self.overlay.ds.as_ref()
     }

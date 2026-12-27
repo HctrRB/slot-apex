@@ -22,11 +22,11 @@ const LATENCY_US: c_uint = 40_000;
 
 const PERIOD_FRAMES: usize = 512;
 
-const RELEASE_AFTER: Duration = Duration::from_secs(3);
+const RELEASE_AFTER: Duration = Duration::from_secs(2);
 
 const DEVICES: [&str; 4] = ["plug:default", "default", "plughw:0,0", "hw:0,0"];
 
-const USB_CHECK_EVERY: Duration = Duration::from_secs(1);
+const USB_CHECK_EVERY: Duration = Duration::from_secs(3);
 
 type PcmOpen = unsafe extern "C" fn(*mut *mut c_void, *const c_char, c_int, c_int) -> c_int;
 type PcmSetParams =
@@ -194,6 +194,7 @@ impl AudioSink for AlsaSink {
     fn close(&mut self) {
         if let Some(d) = self.device.take() {
             d.stop.store(true, Ordering::Relaxed);
+            self.ring.notify_activity();
             let _ = d.join.join();
         }
     }
@@ -283,6 +284,10 @@ impl Playback {
                         }
                         self.release();
                     }
+                }
+                None if !hold && !ring.awake() && ring.queued_frames() == 0 => {
+                    ring.wait_for_activity(Duration::from_millis(250));
+                    pace.reset();
                 }
                 None => std::thread::sleep(pace.wait(Instant::now())),
             }

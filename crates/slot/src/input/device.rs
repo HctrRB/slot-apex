@@ -2,8 +2,8 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use slot_input::{Btn, InputSource, Millis, RawEvent};
 
@@ -14,11 +14,48 @@ const DEV: &str = "/dev/input";
 const SYS: &str = "/sys/class/input";
 const PSY: &str = "/sys/class/power_supply";
 
-const LID_POLL_MS: Millis = 150;
+const LID_POLL_MS: Millis = 400;
+
+struct IdleWake {
+    seq: Mutex<u64>,
+    cv: Condvar,
+}
+
+impl IdleWake {
+    fn new() -> Self {
+        Self {
+            seq: Mutex::new(0),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn notify(&self) {
+        let mut seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        *seq = seq.wrapping_add(1);
+        self.cv.notify_all();
+    }
+
+    fn wait_since(&self, seen: u64, max_wait: Duration) -> bool {
+        let guard = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard != seen {
+            return true;
+        }
+        let (guard, _) = self
+            .cv
+            .wait_timeout_while(guard, max_wait, |cur| *cur == seen)
+            .unwrap_or_else(|e| e.into_inner());
+        *guard != seen
+    }
+
+    fn seq(&self) -> u64 {
+        *self.seq.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
 
 pub struct DeviceInput {
     held: Vec<Btn>,
     pending: Arc<Mutex<Vec<RawEvent>>>,
+    wake: Arc<IdleWake>,
     stick: Arc<AtomicBool>,
     right_stick: Arc<AtomicBool>,
     hall: Option<PathBuf>,
@@ -65,6 +102,7 @@ impl DeviceInput {
         trace: Option<Arc<Trace>>,
     ) -> Self {
         let pending: Arc<Mutex<Vec<RawEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let wake = Arc::new(IdleWake::new());
         let stick = Arc::new(AtomicBool::new(false));
         let right_stick = Arc::new(AtomicBool::new(right_stick));
         let mut held = Vec::new();
@@ -81,6 +119,7 @@ impl DeviceInput {
             );
             quicken_poll(sys, &node);
             let queue = pending.clone();
+            let wake_node = wake.clone();
             let steers = stick.clone();
             let rstick = right_stick.clone();
             let name = node.display().to_string();
@@ -88,7 +127,15 @@ impl DeviceInput {
             let spawned = std::thread::Builder::new()
                 .name(format!("slot-input-{name}"))
                 .spawn(move || {
-                    read_node(keymap, &node, &queue, &steers, &rstick, trace.as_deref())
+                    read_node(
+                        keymap,
+                        &node,
+                        &queue,
+                        &wake_node,
+                        &steers,
+                        &rstick,
+                        trace.as_deref(),
+                    )
                 });
             if let Err(e) = spawned {
                 eprintln!("slot: input {name}: {e}");
@@ -97,6 +144,7 @@ impl DeviceInput {
         DeviceInput {
             held,
             pending,
+            wake,
             stick,
             right_stick,
             hall: find_hall(Path::new(PSY)),
@@ -106,6 +154,28 @@ impl DeviceInput {
                 .then(|| super::touch::open(dev, sys))
                 .flatten(),
         }
+    }
+
+    /// Blocks up to `max_wait` until an evdev input thread queues a new event.
+    /// Returns `true` if woken by input (or if events are already pending).
+    pub fn wait_for_event(&self, max_wait: Duration) -> bool {
+        let seen = self.wake.seq();
+        if !self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+        {
+            return true;
+        }
+        self.wake.wait_since(seen, max_wait)
+    }
+
+    /// Synchronizes cached lid state after hardware suspend wake so a stale `hallkey=0`
+    /// cannot immediately re-trigger a lid-close event.
+    pub fn sync_lid_state(&mut self, shut: bool) {
+        self.lid_shut = Some(shut);
+        self.next_lid_poll = 0;
     }
 
     pub fn held_at_open(&self) -> &[Btn] {
@@ -145,6 +215,7 @@ fn read_node(
     keymap: Keymap,
     node: &Path,
     queue: &Mutex<Vec<RawEvent>>,
+    wake: &IdleWake,
     steers: &AtomicBool,
     right_stick: &AtomicBool,
     trace: Option<&Trace>,
@@ -196,6 +267,7 @@ fn read_node(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .extend(events);
+        wake.notify();
     }
 }
 
@@ -290,4 +362,42 @@ fn find_hall(psy: &Path) -> Option<PathBuf> {
         .into_iter()
         .map(|d| d.join("hallkey"))
         .find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_wake_signals_waiting_thread_immediately_and_sync_lid_updates_state() {
+        let wake = Arc::new(IdleWake::new());
+        let seen = wake.seq();
+        let wake_tx = wake.clone();
+        let started = Instant::now();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            wake_tx.notify();
+        });
+        assert!(wake.wait_since(seen, Duration::from_millis(500)));
+        assert!(started.elapsed() < Duration::from_millis(200));
+        t.join().unwrap();
+
+        let mut input = DeviceInput {
+            held: Vec::new(),
+            pending: Arc::new(Mutex::new(Vec::new())),
+            wake,
+            stick: Arc::new(AtomicBool::new(false)),
+            right_stick: Arc::new(AtomicBool::new(false)),
+            hall: None,
+            lid_shut: Some(true),
+            next_lid_poll: 999,
+            touch: None,
+        };
+        input.sync_lid_state(false);
+        assert_eq!(input.lid_shut, Some(false));
+        assert_eq!(input.next_lid_poll, 0);
+        assert!(!input.wait_for_event(Duration::from_millis(10)));
+        input.pending.lock().unwrap().push(RawEvent::Down(Btn::A));
+        assert!(input.wait_for_event(Duration::from_millis(10)));
+    }
 }

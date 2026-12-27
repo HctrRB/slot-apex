@@ -16,11 +16,12 @@ const CARD: &str = "/mnt/sdcard";
 
 const STEP_TIMEOUT: Duration = Duration::from_millis(12);
 
-const LOG_SYNC: Duration = Duration::from_secs(1);
+const LOG_SYNC: Duration = Duration::from_secs(15);
 
 pub fn run() {
     let mut cpu = slot_power::CpuGovernors::new();
     cpu.set(slot_power::CpuGovernor::Schedutil);
+    let _ = slot_power::tune_gpu_devfreq();
     slot::boot_time::mark("start");
     let _ = std::thread::Builder::new()
         .name("slot-fonts".into())
@@ -93,7 +94,7 @@ pub fn run() {
     compositor.end_frame(window);
     let _ = surface.swap();
     // Pre-apply panel refresh rate and backlight right away so the boot video starts lit & locked.
-    let early_state = slot_store::read_slot_state(&root);
+    let mut early_state = slot_store::read_slot_state(&root);
     let apex = slot_store::read_apex_state(&root);
     if platform.supports_high_refresh() {
         if early_state.high_refresh && !platform.high_refresh_enabled() {
@@ -108,6 +109,10 @@ pub fn run() {
     };
     slot::boot_time::mark("audio");
     let sink_ring_ref = sink.ring();
+    let target = slot::baseos::var("BASEOS_TARGET").unwrap_or_default();
+    let keymap = slot::input::evdev::Keymap::of_system();
+    let mut input = DeviceInput::open(keymap, keymap.has_right_stick(&target), &root);
+    slot::boot_time::mark("input");
     // Spawn card housekeeping in parallel BEFORE boot video so it replaces U-Boot bootlogo with black.
     let card = root.clone();
     let _ = std::thread::Builder::new()
@@ -117,6 +122,7 @@ pub fn run() {
             slot::root::sweep_temps(&card);
         });
     // slot.apex: play startup boot video IMMEDIATELY and completely unskippable BEFORE Frontend boot.
+    // Only Vol+/Vol- respond during playback so the user can adjust volume live.
     {
         struct RingHandle(std::sync::Arc<slot::audio::Ring>);
         impl slot::audio::AudioSink for RingHandle {
@@ -128,61 +134,76 @@ pub fn run() {
             }
         }
         let will_resume = early_state.resume_power_on && early_state.cart.is_some();
-        let sys_vol = early_state.volume;
-        slot::boot_video_player::play_startup_video(
+        if let Some((new_vol, new_muted)) = slot::boot_video_player::play_startup_video(
             &root,
             &mut *surface,
             &mut compositor,
+            &mut input,
             &RingHandle(sink_ring_ref),
             window,
-            sys_vol,
+            early_state.volume,
+            early_state.muted,
             will_resume,
-        );
+        ) {
+            early_state.volume = new_vol;
+            early_state.muted = new_muted;
+            let _ = slot_store::write_slot_state(&root, &early_state);
+        }
     }
     let mut frontend = Frontend::boot_with(Box::new(platform), sink);
     slot::boot_time::mark("frontend");
-    let target = slot::baseos::var("BASEOS_TARGET").unwrap_or_default();
-    let keymap = slot::input::evdev::Keymap::of_system();
     frontend.set_left_stick(keymap.has_stick(&target));
     frontend.upload_boot_faces(&mut compositor);
     slot::boot_time::mark("faces");
     frontend.upload_bezel(&mut compositor, window);
     slot::boot_time::mark("bezel");
-    let mut input = DeviceInput::open(keymap, keymap.has_right_stick(&target), &root);
-    slot::boot_time::mark("input");
     if slot::kid::unlock_chord(input.held_at_open()) {
         frontend.app_mut().unlock_kid_mode();
     }
-    // Drain any buffered button presses made during the unskippable boot video.
+    // Drain any buffered non-volume button presses made during the unskippable boot video.
     {
         use slot_input::InputSource as _;
         let _ = input.poll(0);
     }
-    {
-        // Keep Wi-Fi driver loaded so toggling Wi-Fi on for Gamebit or RetroAchievements works cleanly;
-        // still quiet the 6 unused USB host controllers (`ohci1-3`, `ehci1-3`).
+    let sleep_paths: Option<slot_power::SleepPaths> = {
+        // Unload Wi-Fi radio and discard its stale SDIO card when Wi-Fi is OFF in settings
+        // (~150–250 mW saved and faster suspend resume); leave untouched when Wi-Fi is ON.
+        // Always quiet the 6 unused USB host controllers (`ohci1-3`, `ehci1-3`).
         if apex.quiet_unused_usb {
+            let keep_wifi = !early_state.wifi_off;
             let _ = std::thread::Builder::new()
                 .name("slot-quiet".into())
                 .spawn(move || {
-                    let report = slot_power::Quiet::device(true).run();
-                    eprintln!("slot: quiet: {report:?}");
+                    let report = slot_power::Quiet::device(keep_wifi).run();
+                    eprintln!("slot: quiet (keep_wifi={keep_wifi}): {report:?}");
                 });
         }
-        // Arm real hardware suspend-to-RAM wake sources (`os_sleep=0`, `sunxi-rtc`) when supported.
+        // Probe & arm real hardware suspend-to-RAM wake sources (`os_sleep=0`, `sunxi-rtc`)
+        // and keep the handle alive for lid-close Doze.
         if apex.hardware_sleep {
             match slot_power::SleepPaths::probe(
                 std::path::Path::new("/sys"),
                 std::path::Path::new("/proc"),
             ) {
                 Ok(paths) => match paths.arm() {
-                    Ok(()) => eprintln!("slot: hardware sleep armed (os_sleep=0)"),
-                    Err(e) => eprintln!("slot: hardware sleep arm skipped: {e}"),
+                    Ok(()) => {
+                        eprintln!("slot: hardware sleep armed (os_sleep=0)");
+                        Some(paths)
+                    }
+                    Err(e) => {
+                        eprintln!("slot: hardware sleep arm skipped: {e}");
+                        Some(paths)
+                    }
                 },
-                Err(e) => eprintln!("slot: hardware sleep unavailable: {e}"),
+                Err(e) => {
+                    eprintln!("slot: hardware sleep unavailable: {e}");
+                    None
+                }
             }
+        } else {
+            None
         }
-    }
+    };
     let _ = std::thread::Builder::new()
         .name("slot-logsync".into())
         .spawn(sync_log_writes);
@@ -204,6 +225,10 @@ pub fn run() {
     let mut bottom_blank = false;
     let mut apex_cache = slot_store::ApexStateCache::new();
     let mut last_activity = Instant::now();
+    let mut doze_started: Option<Instant> = None;
+    let mut doze_slept_secs: f64 = 0.0;
+    let mut suspend_failed_this_doze = false;
+    let mut suspend_retries: u32 = 0;
     loop {
         let deadline = pacer.deadline(frontend.frame_clock(), Instant::now());
         if let Some(left) = deadline.checked_duration_since(Instant::now()) {
@@ -266,27 +291,118 @@ pub fn run() {
             }
         }
         let apex_live = apex_cache.get(&root);
+        // Zero-GPU lid-closed Doze with real hardware suspend-to-RAM when available.
+        if matches!(frontend.app().phase(), slot::app::Phase::Doze { .. }) {
+            cpu.set(slot_power::CpuGovernor::Schedutil);
+            let entered = *doze_started.get_or_insert_with(Instant::now);
+            let ring = frontend.ring();
+            ring.hush();
+            ring.set_idle(true);
+            ring.set_awake(false);
+            if entered.elapsed() >= Duration::from_millis(350)
+                && apex_live.hardware_sleep
+                && !suspend_failed_this_doze
+                && suspend_retries < 5
+                && frontend.app().can_hardware_suspend()
+            {
+                if let Some(paths) = sleep_paths.as_ref() {
+                    let total_timeout = u32::from(apex_live.sleep_timeout_min.max(1)) * 60;
+                    let elapsed_total = entered.elapsed().as_secs_f64() + doze_slept_secs;
+                    let remaining =
+                        (f64::from(total_timeout) - elapsed_total).ceil().max(0.0) as u32;
+                    if remaining < slot_power::MIN_SLEEP_SECS {
+                        frontend.app_mut().on_doze_timeout();
+                        pacer = FramePacer::new(Instant::now());
+                        continue;
+                    }
+                    let woke = paths.suspend(remaining);
+                    if woke.slept {
+                        doze_slept_secs += woke.slept_secs;
+                        eprintln!(
+                            "slot: hardware sleep resumed after {:.1}s (total {:.1}s / {}s)",
+                            woke.slept_secs, doze_slept_secs, total_timeout
+                        );
+                        match paths.lid_open() {
+                            Some(true) => {
+                                input.sync_lid_state(false);
+                                frontend.app_mut().wake_from_hardware_sleep();
+                                doze_started = None;
+                                doze_slept_secs = 0.0;
+                                suspend_failed_this_doze = false;
+                                suspend_retries = 0;
+                                last_activity = Instant::now();
+                                pacer = FramePacer::new(Instant::now());
+                                continue;
+                            }
+                            Some(false) | None => {
+                                if doze_slept_secs + entered.elapsed().as_secs_f64() + 5.0
+                                    >= f64::from(total_timeout)
+                                {
+                                    frontend.app_mut().on_doze_timeout();
+                                } else {
+                                    if woke.slept_secs < 2.0 {
+                                        suspend_retries += 1;
+                                    }
+                                    input.wait_for_event(Duration::from_millis(250));
+                                }
+                                pacer = FramePacer::new(Instant::now());
+                                continue;
+                            }
+                        }
+                    } else {
+                        eprintln!(
+                            "slot: hardware sleep skipped ({}), falling back to low-power doze",
+                            woke.detail
+                        );
+                        suspend_failed_this_doze = true;
+                    }
+                }
+            }
+            input.wait_for_event(Duration::from_millis(200));
+            pacer = FramePacer::new(Instant::now());
+            continue;
+        } else {
+            doze_started = None;
+            doze_slept_secs = 0.0;
+            suspend_failed_this_doze = false;
+            suspend_retries = 0;
+        }
         // Always render the real frame — removing broken 30 Hz BFI black-frame insertion
         // and dynamic PLL backlight blanking that caused screen flicker at 120 Hz.
         frontend.render(&mut compositor, window);
-        // Input-aware Shelf idle GPU throttle: full smoothness while scrolling,
-        // relaxing only after 3s of true inactivity (waking in <12 ms on first press).
+        // Input-aware idle GPU pacing: full 120/60 Hz during any motion or gameplay;
+        // on static Shelf or paused menus, sleep on input Condvar (waking in <1 ms on press).
         let on_idle_ui = matches!(frontend.app().phase(), slot::app::Phase::Shelf)
             && frontend.app().quick_menu().is_none();
-        if !on_idle_ui {
+        let on_paused_menu = matches!(frontend.app().phase(), slot::app::Phase::Playing { .. })
+            && (frontend.app().in_game_menu().is_some() || frontend.app().game_menu_open());
+        if !on_idle_ui && !on_paused_menu {
             last_activity = Instant::now();
             frontend.app_mut().set_auto_dim(false);
         } else {
             let idle_for = last_activity.elapsed();
-            if apex_live.auto_dim_sec > 0
+            if on_idle_ui
+                && apex_live.auto_dim_sec > 0
                 && idle_for >= Duration::from_secs(u64::from(apex_live.auto_dim_sec))
             {
                 frontend.app_mut().set_auto_dim(true);
             } else {
                 frontend.app_mut().set_auto_dim(false);
             }
-            if apex_live.idle_throttle && idle_for > Duration::from_secs(3) {
-                std::thread::sleep(Duration::from_millis(12));
+            if apex_live.idle_throttle && idle_for > Duration::from_secs(2) {
+                let wait = if on_idle_ui && frontend.app().ui_can_idle_sleep() {
+                    Some(Duration::from_millis(120))
+                } else if on_paused_menu {
+                    Some(Duration::from_millis(100))
+                } else {
+                    None
+                };
+                if let Some(max_wait) = wait {
+                    if input.wait_for_event(max_wait) {
+                        last_activity = Instant::now();
+                    }
+                    pacer = FramePacer::new(Instant::now());
+                }
             }
         }
         let ds_frame = frontend.ds_frame();

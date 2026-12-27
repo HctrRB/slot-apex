@@ -1142,15 +1142,20 @@ impl Worker {
                 continue;
             }
             due = 0;
-            let period = if speed == Speed::Normal && !rewinding {
-                native
+            let idle_paused = speed == Speed::Paused && !rewinding && transport.is_none();
+            if idle_paused {
+                deadline = Instant::now() + Duration::from_secs(1);
             } else {
-                PRESENT
-            };
-            deadline += period * span;
-            let now = Instant::now();
-            if deadline < now {
-                deadline = now;
+                let period = if speed == Speed::Normal && !rewinding {
+                    native
+                } else {
+                    PRESENT
+                };
+                deadline += period * span;
+                let now = Instant::now();
+                if deadline < now {
+                    deadline = now;
+                }
             }
             while !self.wait_until(deadline) {
                 for cmd in self.cmds.try_iter() {

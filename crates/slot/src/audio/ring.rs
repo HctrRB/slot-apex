@@ -23,6 +23,8 @@ struct Inner {
 pub struct Ring {
     inner: Mutex<Inner>,
     room: Condvar,
+    activity_seq: Mutex<u64>,
+    activity: Condvar,
     queued: AtomicUsize,
     capacity: AtomicUsize,
     rate: AtomicU32,
@@ -49,6 +51,8 @@ impl Ring {
                 drained: 0,
             }),
             room: Condvar::new(),
+            activity_seq: Mutex::new(0),
+            activity: Condvar::new(),
             queued: AtomicUsize::new(0),
             idle: AtomicBool::new(false),
             capacity: AtomicUsize::new(capacity_frames),
@@ -61,6 +65,23 @@ impl Ring {
             priming: AtomicBool::new(false),
             awake: AtomicBool::new(false),
         }
+    }
+
+    pub fn notify_activity(&self) {
+        let mut seq = self.activity_seq.lock().unwrap_or_else(|e| e.into_inner());
+        *seq = seq.wrapping_add(1);
+        self.activity.notify_all();
+    }
+
+    pub fn wait_for_activity(&self, timeout: Duration) {
+        if self.awake() || self.queued.load(Ordering::Relaxed) > 0 {
+            return;
+        }
+        let seq = self.activity_seq.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = *seq;
+        let _ = self
+            .activity
+            .wait_timeout_while(seq, timeout, |cur| *cur == seen);
     }
 
     pub fn reopen(&self, sample_rate: u32) {
@@ -85,9 +106,15 @@ impl Ring {
 
     pub fn push(&self, samples: &[i16]) {
         let mut i = self.lock();
-        let lost = write_into(&mut i, samples).len();
+        let wrote = samples
+            .len()
+            .saturating_sub(write_into(&mut i, samples).len());
+        let lost = samples.len() - wrote;
         self.queued.store(i.len, Ordering::Relaxed);
         drop(i);
+        if wrote > 0 {
+            self.notify_activity();
+        }
         if lost > 0 && !self.muted() && self.capacity_frames() > 0 {
             self.overruns.fetch_add(lost as u64, Ordering::Relaxed);
         }
@@ -97,6 +124,9 @@ impl Ring {
         if self.muted() || self.capacity_frames() == 0 || !self.consuming.load(Ordering::Relaxed) {
             self.push(samples);
             return;
+        }
+        if !samples.is_empty() {
+            self.notify_activity();
         }
         let deadline = Instant::now() + MAX_WAIT;
         let mut rest = samples;
@@ -144,6 +174,10 @@ impl Ring {
         i.pending_at = i.drained;
         lay_pending(&mut i);
         self.queued.store(i.len, Ordering::Relaxed);
+        drop(i);
+        if !samples.is_empty() {
+            self.notify_activity();
+        }
     }
 
     pub fn hush(&self) {
@@ -232,6 +266,9 @@ impl Ring {
 
     pub fn set_awake(&self, awake: bool) {
         self.awake.store(awake, Ordering::Relaxed);
+        if awake {
+            self.notify_activity();
+        }
     }
 
     pub fn awake(&self) -> bool {
@@ -293,4 +330,53 @@ fn write_into<'a>(i: &mut Inner, samples: &'a [i16]) -> &'a [i16] {
     i.buf[..n - first].copy_from_slice(&samples[first..n]);
     i.len += n;
     &samples[n..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn wait_for_activity_wakes_immediately_on_push_mix_and_awake() {
+        let ring = Arc::new(Ring::new(512));
+
+        // Wake via push
+        let r = ring.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            r.push(&[100, -100]);
+        });
+        let started = Instant::now();
+        ring.wait_for_activity(Duration::from_millis(400));
+        assert!(started.elapsed() < Duration::from_millis(200));
+        t.join().unwrap();
+
+        let mut sink = [0i16; 64];
+        ring.fill(&mut sink);
+
+        // Wake via mix
+        let r = ring.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            r.mix(&[50, 50]);
+        });
+        let started = Instant::now();
+        ring.wait_for_activity(Duration::from_millis(400));
+        assert!(started.elapsed() < Duration::from_millis(200));
+        t.join().unwrap();
+
+        ring.fill(&mut sink);
+
+        // Wake via set_awake(true)
+        let r = ring.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            r.set_awake(true);
+        });
+        let started = Instant::now();
+        ring.wait_for_activity(Duration::from_millis(400));
+        assert!(started.elapsed() < Duration::from_millis(200));
+        t.join().unwrap();
+    }
 }

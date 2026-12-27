@@ -641,9 +641,9 @@ fn accept_loop(
                 w.push(h);
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(15))
+                thread::sleep(Duration::from_millis(50))
             }
-            Err(_) => thread::sleep(Duration::from_millis(15)),
+            Err(_) => thread::sleep(Duration::from_millis(50)),
         }
     }
     drop(listener);
