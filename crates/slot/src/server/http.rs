@@ -103,6 +103,7 @@ pub struct Request {
 
 pub enum Reply {
     Json(u16, String),
+    Bytes(u16, String, Vec<u8>),
     File(PathBuf),
     Empty(u16),
     Headed(Vec<(String, String)>, Box<Reply>),
@@ -111,6 +112,13 @@ pub enum Reply {
 impl Reply {
     pub fn json(value: serde_json::Value) -> Reply {
         Reply::Json(200, value.to_string())
+    }
+
+    pub fn download(bytes: Vec<u8>, content_type: &str, filename: &str) -> Reply {
+        Reply::Bytes(200, content_type.to_string(), bytes).with_header(
+            "Content-Disposition",
+            &format!("attachment; filename=\"{filename}\""),
+        )
     }
 
     pub fn error(status: u16, msg: &str) -> Reply {
@@ -440,6 +448,12 @@ fn write_reply(
                 .write_all(head(code, "application/json", body.len() as u64, extra).as_bytes())?;
             if !head_only {
                 stream.write_all(body.as_bytes())?;
+            }
+        }
+        Reply::Bytes(code, content_type, body) => {
+            stream.write_all(head(code, &content_type, body.len() as u64, extra).as_bytes())?;
+            if !head_only {
+                stream.write_all(&body)?;
             }
         }
         Reply::Headed(..) => {}

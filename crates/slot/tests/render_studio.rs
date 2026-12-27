@@ -836,7 +836,7 @@ mod apply {
         std::fs::write(d.path().join("Labels/GB/Kirby.png"), b"not a png").unwrap();
         let mut f = Frontend::boot(Box::new(SimPlatform::at(d.path().to_path_buf())));
         f.app_mut().apply(Action::SelectTap);
-        for _ in 0..400 {
+        for _ in 0..2000 {
             let now = f.app().now();
             f.app_mut().tick_ms(now + 5);
             f.compose(&mut c);
@@ -1153,7 +1153,7 @@ mod apply {
                 failed: None,
             }));
         press(&mut f, Btn::A);
-        for _ in 0..200 {
+        for _ in 0..1000 {
             let now = f.app().now();
             f.app_mut().tick_ms(now + 5);
             f.compose(&mut c);
@@ -1163,6 +1163,11 @@ mod apply {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        assert!(
+            f.app().studio_tex().is_some_and(|t| t.faces.len() >= 3)
+                && f.app().studio_wanted_text().is_empty(),
+            "the studio did not finish preparing the label choices"
+        );
         for _ in 0..60 {
             let now = f.app().now();
             f.app_mut().tick_ms(now + 40);

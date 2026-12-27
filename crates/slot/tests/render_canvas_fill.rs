@@ -243,7 +243,15 @@ fn menu_text_is_the_same_size_on_every_panel() {
     let Some((_s, mut c)) = compositor() else {
         return;
     };
-    let taps = [Btn::Menu, Btn::A];
+    let taps = [
+        Btn::Menu,
+        Btn::Down,
+        Btn::Down,
+        Btn::A,
+        Btn::Down,
+        Btn::Down,
+        Btn::A,
+    ];
     let reference = shelf(&mut c, (720, 480), &taps);
     let square = shelf(&mut c, (720, 720), &taps);
     let low = text_lines(&lit_rows(&reference, 40..300, 50..422));

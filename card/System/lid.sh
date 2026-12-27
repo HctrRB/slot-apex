@@ -4,6 +4,7 @@ set -u
 SD="${SLOT_ROOT:-/mnt/sdcard}"
 PSY="${AGS_PSY:-/sys/class/power_supply/axp2202-battery}"
 SLOT_STATE="${AGS_SLOT_STATE:-$SD/Config/slot.state}"
+APEX_STATE="${AGS_APEX_STATE:-$SD/Config/apex.state}"
 TRACE="${AGS_TRACE:-$SD/Logs/ags-shutdown-trace.log}"
 CLOSED="${AGS_LID_CLOSED:-/run/slot-lid.closed}"
 UPTIME="${AGS_UPTIME:-/proc/uptime}"
@@ -21,6 +22,19 @@ now() {
 }
 
 minutes() {
+	hw="$(sed -n 's/^hardware_sleep=//p' "$APEX_STATE" 2>/dev/null | tail -1)"
+	if [ "$hw" = "1" ] || [ "$hw" = "true" ]; then
+		am="$(sed -n 's/^sleep_timeout_min=//p' "$APEX_STATE" 2>/dev/null | tail -1)"
+		case "$am" in
+		'' | *[!0-9]*) ;;
+		*)
+			if [ "$am" -ge 1 ] && [ "$am" -le 480 ]; then
+				echo "$am"
+				return
+			fi
+			;;
+		esac
+	fi
 	m="$(sed -n 's/^lid_off_min=//p' "$SLOT_STATE" 2>/dev/null | tail -1)"
 	case "$m" in
 	1 | 3 | 5 | 10 | 15 | 30) echo "$m" ;;

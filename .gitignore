@@ -30,3 +30,5 @@
 .superpowers/
 /.task/
 /target-check
+/*.zip
+/*.zip.sha256

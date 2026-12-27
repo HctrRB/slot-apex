@@ -4,9 +4,14 @@ set -u
 PSY="${AGS_PSY:-/sys/class/power_supply/axp2202-battery}"
 STATE="${AGS_LED_STATE:-/run/slot-led.state}"
 INTERVAL="${AGS_LED_INTERVAL:-30}"
+APEX_STATE="${AGS_APEX_STATE:-$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/Config/apex.state}"
 
 LOW="${AGS_LED_LOW:-15}"
 CLEAR="${AGS_LED_CLEAR:-20}"
+
+led_night_off() {
+	[ -r "$APEX_STATE" ] && grep -Eq '^[[:space:]]*led_mode=(night|off)[[:space:]]*$' "$APEX_STATE"
+}
 
 read_or() {
 	if [ -r "$1" ]; then
@@ -36,6 +41,7 @@ last() { read_or "$STATE" green; }
 apply() {
 	case "$1" in
 	red) red ;;
+	dark) dark ;;
 	*) green ;;
 	esac
 	echo "$1" > "$STATE" 2>/dev/null
@@ -47,20 +53,30 @@ want() {
 	status="$(read_or "$PSY/status" "")"
 	case "$status" in
 	Charging | Full)
-		echo green
+		if led_night_off; then echo dark; else echo green; fi
 		return
 		;;
 	esac
 	case "$cap" in
 	'' | *[!0-9]*)
-		echo "$was"
+		if [ "$was" != red ] && led_night_off; then echo dark; else echo "$was"; fi
 		return
 		;;
 	esac
 	if [ "$was" = red ]; then
-		if [ "$cap" -ge "$CLEAR" ]; then echo green; else echo red; fi
+		if [ "$cap" -ge "$CLEAR" ]; then
+			if led_night_off; then echo dark; else echo green; fi
+		else
+			echo red
+		fi
 	else
-		if [ "$cap" -le "$LOW" ]; then echo red; else echo green; fi
+		if [ "$cap" -le "$LOW" ]; then
+			echo red
+		elif led_night_off; then
+			echo dark
+		else
+			echo green
+		fi
 	fi
 }
 

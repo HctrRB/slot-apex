@@ -23,8 +23,10 @@ pub const SOCKET_W: u32 = 64;
 pub const SOCKET_H: u32 = 46;
 pub const CHIP_W: u32 = 59;
 pub const CHIP_H: u32 = 41;
-pub const GB_CHIP_W: u32 = 59;
-pub const GB_CHIP_H: u32 = 92;
+pub const GB_SOCKET_W: u32 = 79;
+pub const GB_SOCKET_H: u32 = 46;
+pub const GB_CHIP_W: u32 = 74;
+pub const GB_CHIP_H: u32 = 41;
 pub const SLOT_W: u32 = OUT_W;
 pub const SLOT_H: u32 = 58;
 pub const PORT_W: u32 = OUT_W;
@@ -35,6 +37,8 @@ pub const ADAPTER_W: u32 = 290;
 pub const ADAPTER_H: u32 = 180;
 pub const STICKER_W: u32 = 660;
 pub const STICKER_H: u32 = 228;
+pub const SEAL_W: u32 = 36;
+pub const SEAL_H: u32 = 36;
 
 const GBA_CART_PNG: &[u8] = include_bytes!("../../../assets/gba_cart.png");
 const GB_CART_PNG: &[u8] = include_bytes!("../../../assets/gb_cart.png");
@@ -44,6 +48,7 @@ const GB_INTERIOR_PNG: &[u8] = include_bytes!("../../../assets/gb_interior.png")
 const GBC_INTERIOR_PNG: &[u8] = include_bytes!("../../../assets/gbc_interior.png");
 const GB_BOARD_PNG: &[u8] = include_bytes!("../../../assets/gb_board.png");
 const GB_BOARD_EMPTY_PNG: &[u8] = include_bytes!("../../../assets/gb_board_empty.png");
+const GB_SOCKET_PNG: &[u8] = include_bytes!("../../../assets/gb_socket.png");
 const GB_CHIP_PNG: &[u8] = include_bytes!("../../../assets/gb_chip.png");
 const BOARD_PNG: &[u8] = include_bytes!("../../../assets/board.png");
 const UPDATE_CART_PNG: &[u8] = include_bytes!("../../../assets/update_cart.png");
@@ -62,6 +67,7 @@ const PLUG_HOST_PNG: &[u8] = include_bytes!("../../../assets/link_plug_host.png"
 const PLUG_JOIN_PNG: &[u8] = include_bytes!("../../../assets/link_plug_join.png");
 const ADAPTER_PNG: &[u8] = include_bytes!("../../../assets/link_adapter.png");
 const STICKER_PNG: &[u8] = include_bytes!("../../../assets/sticker.png");
+const SEAL_PNG: &[u8] = include_bytes!("../../../assets/seal.png");
 
 fn load(bytes: &'static [u8], w: u32, h: u32, slot: &'static OnceLock<Vec<u8>>) -> &'static [u8] {
     slot.get_or_init(|| {
@@ -127,6 +133,12 @@ fn scale(src: &[u8], sw: u32, sh: u32, w: u32, h: u32) -> Vec<u8> {
     out
 }
 
+/// The RetroAchievements seal from `assets/seal.png`, its shadow included.
+pub fn seal() -> &'static [u8] {
+    static P: OnceLock<Vec<u8>> = OnceLock::new();
+    load(SEAL_PNG, SEAL_W, SEAL_H, &P)
+}
+
 pub fn gba_cart() -> &'static [u8] {
     static P: OnceLock<Vec<u8>> = OnceLock::new();
     load(GBA_CART_PNG, GBA_CART_W, GBA_CART_H, &P)
@@ -171,6 +183,11 @@ pub fn gb_board() -> &'static [u8] {
 pub fn gb_board_empty() -> &'static [u8] {
     static P: OnceLock<Vec<u8>> = OnceLock::new();
     load(GB_BOARD_EMPTY_PNG, GB_CART_W, GB_CART_H, &P)
+}
+
+pub fn gb_socket() -> &'static [u8] {
+    static P: OnceLock<Vec<u8>> = OnceLock::new();
+    load(GB_SOCKET_PNG, GB_SOCKET_W, GB_SOCKET_H, &P)
 }
 
 pub fn gb_chip() -> &'static [u8] {

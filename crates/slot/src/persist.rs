@@ -62,11 +62,70 @@ pub fn write_sav(root: &Path, platform: Platform, stem: &str, sav: &[u8]) -> std
         if old == sav {
             return Ok(false);
         }
+        // Keep a 1-generation rolling backup of the previous valid save before overwriting.
+        if !old.is_empty() {
+            let bak = sav_backup_path(root, platform, stem);
+            if let Some(dir) = bak.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = atomic_write(&bak, &old);
+        }
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     atomic_write(&path, sav)?;
+    Ok(true)
+}
+
+pub fn sav_backup_path(root: &Path, platform: Platform, stem: &str) -> PathBuf {
+    crate::root::saves_dir(root)
+        .join("Backup")
+        .join(platform.dir_name())
+        .join(format!("{stem}.sav.bak"))
+}
+
+pub fn list_sav_backups(root: &Path) -> Vec<(Platform, String, u64)> {
+    let mut out = Vec::new();
+    for plat in Platform::ALL {
+        let dir = crate::root::saves_dir(root)
+            .join("Backup")
+            .join(plat.dir_name());
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Some(stem) = name.strip_suffix(".sav.bak") else {
+                continue;
+            };
+            let size = entry.metadata().map_or(0, |m| m.len());
+            if size > 0 {
+                out.push((plat, stem.to_string(), size));
+            }
+        }
+    }
+    out.sort_by_key(|a| a.1.to_lowercase());
+    out
+}
+
+pub fn restore_sav_backup(root: &Path, platform: Platform, stem: &str) -> std::io::Result<bool> {
+    let bak = sav_backup_path(root, platform, stem);
+    if !bak.is_file() {
+        return Ok(false);
+    }
+    let bytes = std::fs::read(&bak)?;
+    if bytes.is_empty() {
+        return Ok(false);
+    }
+    let dst = sav_path(root, platform, stem);
+    if let Some(dir) = dst.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    atomic_write(&dst, &bytes)?;
     Ok(true)
 }
 
@@ -113,6 +172,27 @@ pub fn read_resume(
     stem: &str,
 ) -> std::io::Result<Option<Vec<u8>>> {
     StateRing::new(root, platform, core, stem).read_resume()
+}
+
+/// A flush writes the resume and the save within moments of each other, so a save has to be
+/// this much newer before it counts as written by a later session on another core.
+const SAVED_SINCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Moves `core`'s resume aside when the battery save was written after it. A resume carries the
+/// save as it was, so loading an older one would put that save back over the newer file.
+pub fn retire_resume_older_than_sav(
+    root: &Path,
+    platform: Platform,
+    core: Core,
+    stem: &str,
+    stamp: &str,
+) -> std::io::Result<Option<PathBuf>> {
+    let ring = StateRing::new(root, platform, core, stem);
+    let saved = std::fs::metadata(sav_path(root, platform, stem)).and_then(|m| m.modified());
+    match (ring.resume_modified(), saved) {
+        (Some(resume), Ok(sav)) if sav > resume + SAVED_SINCE => ring.retire_resume(stamp),
+        _ => Ok(None),
+    }
 }
 
 fn sav_path(root: &Path, platform: Platform, stem: &str) -> PathBuf {

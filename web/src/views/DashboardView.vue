@@ -2,7 +2,7 @@
 import { computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { HOME_TAGS, platformIcon, platformName } from '@/api/platforms'
-import { Wallpaper, Power } from 'lucide-vue-next'
+import { Wallpaper, Power, Film } from 'lucide-vue-next'
 import ToolsTab from '@/components/tools/ToolsTab.vue'
 
 type Tab = 'content' | 'customization' | 'tools'
@@ -69,6 +69,14 @@ const cardClass = 'text-left cursor-pointer rounded-xl border border-border bg-c
                 <Power class="h-5 w-5 text-accent" />
               </div>
               <span class="font-semibold">{{ $t('dashboard.bootLogo') }}</span>
+            </div>
+          </button>
+          <button type="button" :class="[cardClass, 'p-5']" @click="router.push({ name: 'boot-video' })">
+            <div class="flex items-center gap-3">
+              <div class="flex items-center justify-center h-10 w-10 rounded-lg bg-muted">
+                <Film class="h-5 w-5 text-accent" />
+              </div>
+              <span class="font-semibold">{{ $t('dashboard.bootVideo') }}</span>
             </div>
           </button>
         </div>

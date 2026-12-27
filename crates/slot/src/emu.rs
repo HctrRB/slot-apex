@@ -12,6 +12,7 @@ use crate::audio::Ring;
 use crate::drc::{drc_ratio, drc_target};
 use crate::frames::{FrameRef, Frames};
 use crate::link_state;
+use crate::pacing::{native_period, FrameClock};
 use crate::persist::Snapshot;
 use crate::resample::Resampler;
 use crate::rewind::{RewindThread, REWIND_BYTES};
@@ -29,10 +30,6 @@ const COST_BLEND: u32 = 4;
 const SNAPSHOT_EVERY: u32 = 2;
 
 const STALL: Duration = Duration::from_millis(25);
-
-const RATE_WINDOW: u32 = 300;
-
-const MAX_CATCH_UP: u64 = 3;
 
 const TRACE_EVERY: u64 = 300;
 
@@ -81,9 +78,11 @@ enum Cmd {
     Sav(Sender<Option<Vec<u8>>>),
     Thumb(Sender<Option<Vec<u8>>>),
     BeginLink(u16, Box<dyn LinkChannel>),
+    BeginLiveLink(u16, Box<dyn LinkChannel>),
     EndLink,
     BeginCable(u8, Box<dyn LinkChannel>),
     SetOption(String, String),
+    SetCheats(Vec<String>),
     Refresh,
     Reset,
 }
@@ -97,12 +96,20 @@ struct Shared {
     state: AtomicU8,
     rewind: AtomicBool,
     rewind_fill: AtomicU8,
+    rewind_speed_half: AtomicU8, // 2 = 1x, 3 = 1.5x, 4 = 2x
+    rewind_budget_mb: AtomicU8,
+    dsp_mono: AtomicBool,
+    dsp_eq: AtomicU8,    // 0 = flat, 1 = clarity, 2 = warm
+    dsp_boost: AtomicU8, // 0 = 0db, 1 = +3db, 2 = +6db
     recording: AtomicBool,
     stop: AtomicBool,
     volume: AtomicU8,
     fast_quarters: AtomicU32,
     ff_sound: AtomicBool,
     published: AtomicU64,
+    /// How many times the game has jumped to another moment or been redrawn (a state load,
+    /// a reset, a refresh). Each frame carries it, so the frames after one blend with
+    /// nothing before it. Only the worker changes it, between frames.
     cuts: AtomicU64,
     resume_refused: AtomicBool,
     sav_refused: AtomicBool,
@@ -111,9 +118,8 @@ struct Shared {
     peer_ended: AtomicBool,
     bios_mismatch: AtomicBool,
     driven: AtomicBool,
-    fixed_present: AtomicBool,
     locked: AtomicBool,
-    present_ns: AtomicU64,
+    native_ns: AtomicU64,
     requested: AtomicBool,
     clock: Mutex<Clock>,
     clocked: Condvar,
@@ -123,31 +129,7 @@ struct Shared {
 struct Clock {
     tick: u64,
     done: u64,
-    sent: Option<Instant>,
-}
-
-impl Shared {
-    fn next_tick(&self, served: u64, until: Instant) -> Wait {
-        let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if clock.tick > served {
-                return Wait::Tick(clock.tick, clock.sent.unwrap_or_else(Instant::now));
-            }
-            if self.requested.swap(false, Ordering::AcqRel) {
-                return Wait::Request;
-            }
-            let Some(left) = until.checked_duration_since(Instant::now()) else {
-                return Wait::Late;
-            };
-            if self.stop.load(Ordering::Relaxed) || !self.driven.load(Ordering::Relaxed) {
-                return Wait::Late;
-            }
-            clock = match self.clocked.wait_timeout(clock, left) {
-                Ok((c, _)) => c,
-                Err(e) => e.into_inner().0,
-            };
-        }
-    }
+    fallback_frames: u64,
 }
 
 impl EmuHandle {
@@ -201,6 +183,11 @@ impl EmuHandle {
             state: AtomicU8::new(CoreState::Loading as u8),
             rewind: AtomicBool::new(false),
             rewind_fill: AtomicU8::new(0),
+            rewind_speed_half: AtomicU8::new(2),
+            rewind_budget_mb: AtomicU8::new(32),
+            dsp_mono: AtomicBool::new(false),
+            dsp_eq: AtomicU8::new(0),
+            dsp_boost: AtomicU8::new(0),
             recording: AtomicBool::new(true),
             stop: AtomicBool::new(false),
             volume: AtomicU8::new(100),
@@ -215,9 +202,8 @@ impl EmuHandle {
             peer_ended: AtomicBool::new(false),
             bios_mismatch: AtomicBool::new(false),
             driven: AtomicBool::new(false),
-            fixed_present: AtomicBool::new(false),
             locked: AtomicBool::new(false),
-            present_ns: AtomicU64::new(PRESENT.as_nanos() as u64),
+            native_ns: AtomicU64::new(PRESENT.as_nanos() as u64),
             requested: AtomicBool::new(false),
             clock: Mutex::new(Clock::default()),
             clocked: Condvar::new(),
@@ -281,6 +267,16 @@ impl EmuHandle {
         );
     }
 
+    /// A link for a core that waits inside a frame for the other device: its packets cross as
+    /// it sends and polls them.
+    pub fn begin_live_link(&self, client_id: u16, transport: Box<dyn LinkChannel>) {
+        request(
+            &self.cmds,
+            &self.shared,
+            Cmd::BeginLiveLink(client_id, transport),
+        );
+    }
+
     pub fn begin_cable(&self, player: u8, transport: Box<dyn LinkChannel>) {
         request(&self.cmds, &self.shared, Cmd::BeginCable(player, transport));
     }
@@ -297,32 +293,48 @@ impl EmuHandle {
         );
     }
 
-    pub fn set_fixed_present(&self, fixed: bool) {
-        self.shared.fixed_present.store(fixed, Ordering::Relaxed);
+    /// Replaces the game's cheats with these codes, all on. None clears them.
+    pub fn set_cheats(&self, codes: Vec<String>) {
+        request(&self.cmds, &self.shared, Cmd::SetCheats(codes));
     }
 
     pub fn set_driven(&self, driven: bool) {
-        self.shared.driven.store(driven, Ordering::Relaxed);
+        if self.shared.driven.swap(driven, Ordering::Relaxed) != driven {
+            self.wake();
+        }
+    }
+
+    fn wake(&self) {
+        self.shared.requested.store(true, Ordering::Release);
+        let _clock = self.shared.clock.lock().unwrap_or_else(|e| e.into_inner());
         self.shared.clocked.notify_all();
+    }
+
+    pub fn frame_period(&self) -> Duration {
+        Duration::from_nanos(self.shared.native_ns.load(Ordering::Relaxed))
+    }
+
+    pub fn frame_clock(&self) -> FrameClock {
+        let clock = self.shared.clock.lock().unwrap_or_else(|e| e.into_inner());
+        FrameClock {
+            period: self.frame_period(),
+            fallback_frames: clock.fallback_frames,
+        }
     }
 
     pub fn locked(&self) -> bool {
         self.shared.locked.load(Ordering::Acquire)
     }
 
-    pub fn tick(&self, present: Duration) {
-        self.shared
-            .present_ns
-            .store(present.as_nanos() as u64, Ordering::Relaxed);
+    pub fn tick(&self) {
         let mut clock = self.shared.clock.lock().unwrap_or_else(|e| e.into_inner());
         clock.tick += 1;
-        clock.sent = Some(Instant::now());
         self.shared.clocked.notify_all();
     }
 
-    pub fn step_ahead(&self, present: Duration, timeout: Duration) -> bool {
+    pub fn step_ahead(&self, timeout: Duration) -> bool {
         let ready = self.wait_frame(timeout);
-        self.tick(present);
+        self.tick();
         !ready && self.locked()
     }
 
@@ -368,7 +380,9 @@ impl EmuHandle {
     }
 
     pub fn set_speed(&self, speed: Speed) {
-        self.shared.speed.store(speed as u8, Ordering::Relaxed);
+        if self.shared.speed.swap(speed as u8, Ordering::Relaxed) != speed as u8 {
+            self.wake();
+        }
     }
 
     pub fn has_published(&self) -> bool {
@@ -383,12 +397,12 @@ impl EmuHandle {
         self.frames.taken()
     }
 
-    pub fn cuts(&self) -> u64 {
-        self.shared.cuts.load(Ordering::Relaxed)
-    }
-
     pub fn published_count(&self) -> u64 {
         self.shared.published.load(Ordering::Relaxed)
+    }
+
+    pub fn cuts(&self) -> u64 {
+        self.shared.cuts.load(Ordering::Relaxed)
     }
 
     pub fn observed_speed(&self) -> Speed {
@@ -418,7 +432,9 @@ impl EmuHandle {
     }
 
     pub fn set_rewinding(&self, on: bool) {
-        self.shared.rewind.store(on, Ordering::Relaxed);
+        if self.shared.rewind.swap(on, Ordering::Relaxed) != on {
+            self.wake();
+        }
     }
 
     pub fn set_rewind_recording(&self, on: bool) {
@@ -427,6 +443,47 @@ impl EmuHandle {
 
     pub fn rewind_fill(&self) -> u8 {
         self.shared.rewind_fill.load(Ordering::Relaxed)
+    }
+
+    /// Configures real-time audio DSP (mono mixdown, speaker EQ, boost with soft limiter).
+    pub fn set_audio_dsp(
+        &self,
+        mono: bool,
+        eq: crate::audio::SpeakerEq,
+        boost: crate::audio::VolumeBoost,
+    ) {
+        self.shared.dsp_mono.store(mono, Ordering::Relaxed);
+        let eq_code = match eq {
+            crate::audio::SpeakerEq::Flat => 0,
+            crate::audio::SpeakerEq::Clarity => 1,
+            crate::audio::SpeakerEq::Warm => 2,
+        };
+        let boost_code = match boost {
+            crate::audio::VolumeBoost::None => 0,
+            crate::audio::VolumeBoost::Plus3Db => 1,
+            crate::audio::VolumeBoost::Plus6Db => 2,
+        };
+        self.shared.dsp_eq.store(eq_code, Ordering::Relaxed);
+        self.shared.dsp_boost.store(boost_code, Ordering::Relaxed);
+    }
+
+    /// Sets rewind playback speed (`1x`, `1.5x`, `2x`).
+    pub fn set_rewind_speed(&self, speed: slot_store::RewindSpeed) {
+        let halves = match speed {
+            slot_store::RewindSpeed::X1 => 2,
+            slot_store::RewindSpeed::X1_5 => 3,
+            slot_store::RewindSpeed::X2 => 4,
+        };
+        self.shared
+            .rewind_speed_half
+            .store(halves, Ordering::Relaxed);
+    }
+
+    /// Sets the rewind ring budget in MB (applied on next core start).
+    pub fn set_rewind_budget_mb(&self, mb: u8) {
+        self.shared
+            .rewind_budget_mb
+            .store(mb.clamp(8, 64), Ordering::Relaxed);
     }
 
     pub fn state(&self) -> CoreState {
@@ -526,7 +583,7 @@ fn request(cmds: &Sender<Cmd>, shared: &Shared, cmd: Cmd) -> bool {
 }
 
 enum Wait {
-    Tick(u64, Instant),
+    Tick(u64),
     Request,
     Late,
 }
@@ -535,6 +592,7 @@ impl Drop for EmuHandle {
     fn drop(&mut self) {
         eprintln!("slot: emu: stopping at {:.1} ms", crate::boot_time::ms());
         self.shared.stop.store(true, Ordering::Relaxed);
+        self.wake();
         if let Some(join) = self.join.take() {
             let deadline = Instant::now() + STOP_WAIT;
             while !join.is_finished() && Instant::now() < deadline {
@@ -625,11 +683,18 @@ impl Worker {
             0 => av.sample_rate,
             hz => hz as f64,
         };
-        let core_hz = match av.fps {
-            fps if fps > 0.0 => av.sample_rate / (fps * PRESENT.as_secs_f64()),
-            _ => av.sample_rate,
-        };
-        let mut resampler = Resampler::new(core_hz, device_hz);
+        let native = native_period(av.fps);
+        self.shared
+            .native_ns
+            .store(native.as_nanos() as u64, Ordering::Relaxed);
+        let mut resampler = Resampler::new(av.sample_rate, device_hz);
+        if crate::session::trace() {
+            eprintln!(
+                "slot: emu: nominal {:.6} fps, {:.0} Hz sound",
+                1.0 / native.as_secs_f64(),
+                av.sample_rate
+            );
+        }
         ring.clear_faults();
         self.shared
             .state
@@ -638,7 +703,15 @@ impl Worker {
 
         let mut out = Vec::new();
         let mut gated = (false, false);
-        let rewind = RewindThread::spawn(REWIND_BYTES);
+        let mut dsp = crate::audio::AudioDsp::new(crate::audio::OUTPUT_HZ);
+        let rewind_mb = self.shared.rewind_budget_mb.load(Ordering::Relaxed) as usize;
+        let rewind_bytes = if rewind_mb > 0 {
+            rewind_mb * 1024 * 1024
+        } else {
+            REWIND_BYTES
+        };
+        let rewind = RewindThread::spawn(rewind_bytes);
+        let mut rewind_acc = 0u8;
         let mut since_snapshot = 0;
         let mut cost = FrameCost::seed();
         let mut post_cost = PRESENT - FAST_TARGET;
@@ -647,12 +720,16 @@ impl Worker {
         let mut served = 0u64;
         let mut due = 0u32;
         let mut paced = 0u64;
-        let mut scale = 0.0f64;
-        let mut rate = TickRate::new(Instant::now(), 0);
         let mut stalled = false;
+        let mut fallback = false;
+        let mut last_mode = (Speed::Paused, false);
+        let mut trace_began = Instant::now();
+        let (mut committed, mut presents) = (0u64, 0u64);
+        let mut core_cost = Duration::ZERO;
         let mut turbo_frame = 0u32;
         let mut transport: Option<Box<dyn LinkChannel>> = None;
         let mut cable: Option<Cable> = None;
+        let mut live: Option<Live> = None;
         let mut cable_presents = 0u32;
         let mut cable_stalls = 0u32;
         let mut cable_said = Instant::now();
@@ -662,7 +739,14 @@ impl Worker {
         let mut owed = 0u32;
         while !self.shared.stop.load(Ordering::Relaxed) {
             for cmd in self.cmds.try_iter() {
-                self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &link);
+                self.apply(
+                    cmd,
+                    core.as_mut(),
+                    &mut transport,
+                    &mut cable,
+                    &mut live,
+                    &link,
+                );
             }
 
             if let Some(t) = transport.as_mut() {
@@ -694,13 +778,26 @@ impl Worker {
                             }
                         }
                     }
-                    None => drain_transport(t.as_mut(), &link, MAX_LINK_PACKETS_PER_PRESENT),
+                    None => match &live {
+                        Some(Live::Closed) => while t.try_recv().is_some() {},
+                        Some(Live::Linked) | None => {
+                            drain_transport(t.as_mut(), &link, MAX_LINK_PACKETS_PER_PRESENT)
+                        }
+                    },
                 }
                 if t.peer_ended() {
                     self.shared.peer_ended.store(true, Ordering::Relaxed);
                 }
                 if t.is_closed() {
                     self.shared.link_lost.store(true, Ordering::Relaxed);
+                }
+                if matches!(live, Some(Live::Linked)) && (t.peer_ended() || t.is_closed()) {
+                    // The other device is gone. Until the app ends the session, armGBA would
+                    // wait out its three-second timeout on every transfer, so its cable comes
+                    // out now and the game plays on alone.
+                    core.stop_link();
+                    link.unplug();
+                    live = Some(Live::Closed);
                 }
             }
             core.pump_link();
@@ -723,10 +820,21 @@ impl Worker {
                 && speed == Speed::Normal
                 && !rewinding
                 && transport.is_none();
+            if (speed, rewinding) != last_mode {
+                deadline = Instant::now();
+                stalled = false;
+                fallback = false;
+                trace_began = deadline;
+                (committed, presents) = (0, 0);
+                core_cost = Duration::ZERO;
+                last_mode = (speed, rewinding);
+            }
             if lock != self.shared.locked.load(Ordering::Relaxed) {
                 self.shared.locked.store(lock, Ordering::Release);
                 deadline = Instant::now();
-                rate.restart(deadline, self.current_tick());
+                due = 0;
+                stalled = false;
+                fallback = false;
                 self.shared.clocked.notify_all();
             }
             let input = ButtonMask(self.shared.input.load(Ordering::Relaxed));
@@ -749,7 +857,16 @@ impl Worker {
                 owed = 0;
             }
             if rewinding {
-                if let Some(state) = rewind.pop() {
+                rewind_acc += self.shared.rewind_speed_half.load(Ordering::Relaxed).max(2);
+                let pops = rewind_acc / 2;
+                rewind_acc %= 2;
+                let mut popped = None;
+                for _ in 0..pops {
+                    if let Some(state) = rewind.pop() {
+                        popped = Some(state);
+                    }
+                }
+                if let Some(state) = popped {
                     if let Err(e) = core.unserialize(&state) {
                         eprintln!("slot: rewind: {e}");
                     }
@@ -760,7 +877,8 @@ impl Worker {
                 self.shared
                     .rewind_fill
                     .store(rewind.fill(), Ordering::Relaxed);
-                let _ = core.take_audio();
+                let dropped = core.take_audio();
+                core.recycle_audio(dropped);
             } else if ceiling > 0 {
                 let one = FAST_TARGET.saturating_sub(post_cost);
                 if speed == Speed::Fast {
@@ -808,6 +926,7 @@ impl Worker {
                             cable_wait += waited.elapsed();
                             match ready {
                                 Some((p0, p1)) => {
+                                    crate::latency::emu_frame(input.0);
                                     core.run_frame_linked(p0, p1);
                                     c.advance();
                                     self.shared.linked.fetch_add(1, Ordering::Relaxed);
@@ -823,8 +942,12 @@ impl Worker {
                                 }
                             }
                         }
-                        None => core.run_frame(input),
+                        None => {
+                            crate::latency::emu_frame(input.0);
+                            core.run_frame(input);
+                        }
                     }
+                    committed += 1;
                     let took = frame_began.elapsed();
                     if last {
                         drawn = took;
@@ -836,6 +959,12 @@ impl Worker {
                     }
                 }
                 let core_time = began.elapsed();
+                core_cost += core_time;
+                presents += 1;
+                if crate::session::trace() && presents.is_multiple_of(TRACE_EVERY) {
+                    let elapsed = trace_began.elapsed().as_secs_f64();
+                    eprintln!("slot: emu: {committed} committed, {presents} presents, {:.3} game fps, {:.2} ms core/present, speed {speed:?}", committed as f64 / elapsed, core_cost.as_secs_f64() * 1000.0 / presents as f64);
+                }
                 cost.measured(skipped, drawn);
                 if cable.is_some() {
                     cable_presents += 1;
@@ -878,7 +1007,15 @@ impl Worker {
                 }
                 flush_outbound(&mut transport, &link);
                 self.publish(core.video_xrgb8888());
-                self.frame_done(served);
+                if fallback {
+                    let acknowledged = self.fallback_done();
+                    if acknowledged > served {
+                        stalled = false;
+                    }
+                    served = acknowledged;
+                } else {
+                    self.frame_done(served);
+                }
 
                 since_snapshot += 1;
                 if cable.is_some()
@@ -897,19 +1034,34 @@ impl Worker {
                     }
                 }
 
-                let audio = core.take_audio();
+                let mut audio = core.take_audio();
                 if speed == Speed::Normal || ff_sound {
                     let target = drc_target(ring.capacity_frames());
                     let queued = ring.queued_frames();
-                    if lock && scale == 0.0 {
-                        scale = self.shared.present_ns.load(Ordering::Relaxed) as f64
-                            / PRESENT.as_nanos() as f64;
-                    }
-                    let base = if lock { scale } else { 1.0 };
-                    resampler.set_ratio(
-                        drc_ratio(queued, target) * base * f64::from(span) / f64::from(ran),
-                    );
+                    let duration_ratio = if speed == Speed::Fast {
+                        PRESENT.as_secs_f64() * f64::from(span)
+                            / (native.as_secs_f64() * f64::from(ran))
+                    } else {
+                        1.0
+                    };
+                    resampler.set_ratio(drc_ratio(queued, target) * duration_ratio);
                     resampler.process(&audio, &mut out);
+                    let eq = match self.shared.dsp_eq.load(Ordering::Relaxed) {
+                        1 => crate::audio::SpeakerEq::Clarity,
+                        2 => crate::audio::SpeakerEq::Warm,
+                        _ => crate::audio::SpeakerEq::Flat,
+                    };
+                    let boost = match self.shared.dsp_boost.load(Ordering::Relaxed) {
+                        1 => crate::audio::VolumeBoost::Plus3Db,
+                        2 => crate::audio::VolumeBoost::Plus6Db,
+                        _ => crate::audio::VolumeBoost::None,
+                    };
+                    dsp.process(
+                        &mut out,
+                        self.shared.dsp_mono.load(Ordering::Relaxed),
+                        eq,
+                        boost,
+                    );
                     crate::audio::volume::apply(
                         &mut out,
                         self.shared.volume.load(Ordering::Relaxed),
@@ -919,11 +1071,11 @@ impl Worker {
                     if crate::session::trace() && paced.is_multiple_of(TRACE_EVERY) {
                         let (dropped, starved) = (ring.overruns(), ring.underruns());
                         eprintln!(
-                            "slot: audio: {queued}/{target} queued, {dropped} dropped, {starved} starved, {} xruns, locked {lock} at {scale:.5}",
-                            ring.xruns()
+                            "slot: audio: {queued}/{target} queued, {dropped} dropped, {starved} starved, locked {lock} at {duration_ratio:.5}"
                         );
                     }
                 }
+                core.recycle_audio(std::mem::take(&mut audio));
             }
 
             if let Some((began, core_time)) = fast_span.take() {
@@ -931,35 +1083,57 @@ impl Worker {
             }
             self.frame_done(served);
             if lock {
-                let patience = if stalled { PRESENT } else { STALL };
-                let until = Instant::now() + patience;
+                let now = Instant::now();
+                let until = if stalled {
+                    let next = deadline + native;
+                    if now.saturating_duration_since(next) > native * 2 {
+                        now + native
+                    } else {
+                        next
+                    }
+                } else {
+                    now + STALL
+                };
                 loop {
-                    match self.shared.next_tick(served, until) {
-                        Wait::Tick(tick, sent) => {
-                            due = match tick - served {
-                                n if n <= MAX_CATCH_UP => n as u32,
-                                _ => 1,
-                            };
+                    match self.next_tick(served, until) {
+                        Wait::Tick(tick) => {
+                            due = (tick - served).min(3) as u32;
                             served = tick;
+                            // A recovery tick can consume the fallback image just completed,
+                            // rather than advancing the same wall-clock interval twice.
+                            if stalled && Instant::now() < deadline + native {
+                                due = 0;
+                                self.frame_done(served);
+                            }
                             stalled = false;
-                            let fixed = self.shared.fixed_present.load(Ordering::Relaxed);
-                            if fixed {
-                                scale = self.shared.present_ns.load(Ordering::Relaxed) as f64
-                                    / PRESENT.as_nanos() as f64;
-                            }
-                            if let Some(measured) = lock_scale(fixed, &mut rate, sent, tick) {
-                                scale = measured;
-                            }
+                            fallback = false;
                         }
                         Wait::Request => {
                             for cmd in self.cmds.try_iter() {
-                                self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &link);
+                                self.apply(
+                                    cmd,
+                                    core.as_mut(),
+                                    &mut transport,
+                                    &mut cable,
+                                    &mut live,
+                                    &link,
+                                );
+                            }
+                            if self.shared.stop.load(Ordering::Relaxed)
+                                || self.speed() != Speed::Normal
+                                || self.shared.rewind.load(Ordering::Relaxed)
+                                || !self.shared.driven.load(Ordering::Relaxed)
+                                || transport.is_some()
+                            {
+                                due = 0;
+                                break;
                             }
                             continue;
                         }
                         Wait::Late => {
-                            rate.stalled();
+                            deadline = until;
                             stalled = true;
+                            fallback = true;
                             due = 1;
                         }
                     }
@@ -968,15 +1142,49 @@ impl Worker {
                 continue;
             }
             due = 0;
-            deadline += PRESENT * span;
+            let period = if speed == Speed::Normal && !rewinding {
+                native
+            } else {
+                PRESENT
+            };
+            deadline += period * span;
             let now = Instant::now();
-            match deadline.checked_duration_since(now) {
-                Some(wait) => std::thread::sleep(wait),
-                None => deadline = now,
+            if deadline < now {
+                deadline = now;
+            }
+            while !self.wait_until(deadline) {
+                for cmd in self.cmds.try_iter() {
+                    self.apply(
+                        cmd,
+                        core.as_mut(),
+                        &mut transport,
+                        &mut cable,
+                        &mut live,
+                        &link,
+                    );
+                }
+                let driven_normal = self.shared.driven.load(Ordering::Relaxed)
+                    && speed == Speed::Normal
+                    && !rewinding
+                    && transport.is_none();
+                if self.shared.stop.load(Ordering::Relaxed)
+                    || self.speed() != speed
+                    || self.shared.rewind.load(Ordering::Relaxed) != rewinding
+                    || driven_normal
+                {
+                    break;
+                }
             }
         }
         for cmd in self.cmds.try_iter() {
-            self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &link);
+            self.apply(
+                cmd,
+                core.as_mut(),
+                &mut transport,
+                &mut cable,
+                &mut live,
+                &link,
+            );
         }
         ring.set_muted(false);
         ring.set_idle(false);
@@ -992,6 +1200,7 @@ impl Worker {
         core: &mut dyn RetroCore,
         transport: &mut Option<Box<dyn LinkChannel>>,
         cable: &mut Option<Cable>,
+        live: &mut Option<Live>,
         link: &Link,
     ) {
         match cmd {
@@ -1029,18 +1238,24 @@ impl Worker {
                 let _ = reply.send(crate::thumb::png(core.video_xrgb8888()));
             }
             Cmd::BeginLink(client_id, t) => {
-                self.shared.link_lost.store(false, Ordering::Relaxed);
-                self.shared.peer_ended.store(false, Ordering::Relaxed);
-                self.shared.bios_mismatch.store(false, Ordering::Relaxed);
+                self.clear_link_flags();
                 link.clear();
                 core.start_link(client_id);
                 link.set_active(true);
                 *transport = Some(t);
             }
+            Cmd::BeginLiveLink(client_id, t) => {
+                self.clear_link_flags();
+                link.clear();
+                let wire = Wire(Arc::new(Mutex::new(t)));
+                link.plug(Box::new(wire.clone()));
+                core.start_link(client_id);
+                link.set_active(true);
+                *live = Some(Live::Linked);
+                *transport = Some(Box::new(wire));
+            }
             Cmd::BeginCable(player, t) => {
-                self.shared.link_lost.store(false, Ordering::Relaxed);
-                self.shared.peer_ended.store(false, Ordering::Relaxed);
-                self.shared.bios_mismatch.store(false, Ordering::Relaxed);
+                self.clear_link_flags();
                 let mut c = Cable::new(player);
                 let mut wire = t;
                 if player == 0 {
@@ -1061,16 +1276,17 @@ impl Worker {
             Cmd::SetOption(key, value) => {
                 core.set_option(&key, &value);
             }
+            Cmd::SetCheats(codes) => core.set_cheats(&codes),
             Cmd::Reset => {
                 core.reset();
                 self.shared.cuts.fetch_add(1, Ordering::Relaxed);
             }
             Cmd::EndLink => {
-                self.shared.link_lost.store(false, Ordering::Relaxed);
-                self.shared.peer_ended.store(false, Ordering::Relaxed);
-                self.shared.bios_mismatch.store(false, Ordering::Relaxed);
+                self.clear_link_flags();
                 *cable = None;
+                *live = None;
                 core.stop_link();
+                link.unplug();
                 if let Some(t) = transport.as_mut() {
                     t.send_end();
                 }
@@ -1081,6 +1297,12 @@ impl Worker {
         }
     }
 
+    fn clear_link_flags(&self) {
+        self.shared.link_lost.store(false, Ordering::Relaxed);
+        self.shared.peer_ended.store(false, Ordering::Relaxed);
+        self.shared.bios_mismatch.store(false, Ordering::Relaxed);
+    }
+
     fn frame_done(&self, served: u64) {
         let mut clock = self.shared.clock.lock().unwrap_or_else(|e| e.into_inner());
         if clock.done < served {
@@ -1089,12 +1311,54 @@ impl Worker {
         }
     }
 
-    fn current_tick(&self) -> u64 {
-        self.shared
-            .clock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .tick
+    fn fallback_done(&self) -> u64 {
+        let mut clock = self.shared.clock.lock().unwrap_or_else(|e| e.into_inner());
+        clock.fallback_frames += 1;
+        clock.done = clock.tick;
+        self.shared.clocked.notify_all();
+        clock.tick
+    }
+
+    fn wait_until(&self, until: Instant) -> bool {
+        let mut clock = self.shared.clock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if self.shared.stop.load(Ordering::Relaxed)
+                || self.shared.requested.swap(false, Ordering::AcqRel)
+            {
+                return false;
+            }
+            let Some(left) = until.checked_duration_since(Instant::now()) else {
+                return true;
+            };
+            clock = match self.shared.clocked.wait_timeout(clock, left) {
+                Ok((clock, _)) => clock,
+                Err(e) => e.into_inner().0,
+            };
+        }
+    }
+
+    fn next_tick(&self, served: u64, until: Instant) -> Wait {
+        let mut clock = self.shared.clock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if clock.tick > served {
+                return Wait::Tick(clock.tick);
+            }
+            if self.shared.requested.swap(false, Ordering::AcqRel) {
+                return Wait::Request;
+            }
+            let Some(left) = until.checked_duration_since(Instant::now()) else {
+                return Wait::Late;
+            };
+            if self.shared.stop.load(Ordering::Relaxed)
+                || !self.shared.driven.load(Ordering::Relaxed)
+            {
+                return Wait::Late;
+            }
+            clock = match self.shared.clocked.wait_timeout(clock, left) {
+                Ok((c, _)) => c,
+                Err(e) => e.into_inner().0,
+            };
+        }
     }
 
     fn publish(&self, video: &[u8]) {
@@ -1120,6 +1384,46 @@ fn pack_touch(at: Option<(u8, u8)>) -> u32 {
 
 fn unpack_touch(packed: u32) -> Option<(u8, u8)> {
     (packed != NO_TOUCH).then_some(((packed >> 8) as u8, packed as u8))
+}
+
+/// A live link's transport, shared by the worker, which watches and ends it, and the core's
+/// link, which sends and polls through it mid-frame.
+#[derive(Clone)]
+struct Wire(Arc<Mutex<Box<dyn LinkChannel>>>);
+
+impl Wire {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Box<dyn LinkChannel>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl LinkChannel for Wire {
+    fn send(&mut self, flags: i32, buf: &[u8]) {
+        self.lock().send(flags, buf);
+    }
+
+    fn try_recv(&mut self) -> Option<Vec<u8>> {
+        self.lock().try_recv()
+    }
+
+    fn is_closed(&self) -> bool {
+        self.lock().is_closed()
+    }
+
+    fn send_end(&mut self) {
+        self.lock().send_end();
+    }
+
+    fn peer_ended(&self) -> bool {
+        self.lock().peer_ended()
+    }
+}
+
+/// A live link: carrying the core's packets, or closed once the other device is gone, until the
+/// session ends.
+enum Live {
+    Linked,
+    Closed,
 }
 
 fn flush_outbound(transport: &mut Option<Box<dyn LinkChannel>>, link: &Link) {
@@ -1200,46 +1504,6 @@ impl FrameCost {
     }
 }
 
-struct TickRate {
-    began: Instant,
-    start_tick: u64,
-    clean: bool,
-}
-
-impl TickRate {
-    fn new(now: Instant, tick: u64) -> Self {
-        TickRate {
-            began: now,
-            start_tick: tick,
-            clean: true,
-        }
-    }
-
-    fn restart(&mut self, now: Instant, tick: u64) {
-        *self = TickRate::new(now, tick);
-    }
-
-    fn stalled(&mut self) {
-        self.clean = false;
-    }
-
-    fn served(&mut self, now: Instant, tick: u64) -> Option<f64> {
-        let ticks = tick.saturating_sub(self.start_tick);
-        if ticks < u64::from(RATE_WINDOW) {
-            return None;
-        }
-        let present = (now - self.began).as_secs_f64() / ticks as f64;
-        let clean = self.clean;
-        self.restart(now, tick);
-        clean.then(|| present / PRESENT.as_secs_f64())
-    }
-}
-
-fn lock_scale(fixed: bool, rate: &mut TickRate, sent: Instant, tick: u64) -> Option<f64> {
-    let measured = rate.served(sent, tick);
-    (!fixed).then_some(measured).flatten()
-}
-
 fn drain_transport(transport: &mut dyn LinkChannel, link: &Link, cap: u32) {
     for _ in 0..cap {
         let Some(packet) = transport.try_recv() else {
@@ -1253,8 +1517,6 @@ fn drain_transport(transport: &mut dyn LinkChannel, link: &Link, cap: u32) {
 mod tests {
     use super::*;
     use slot_retro::LoopbackLink;
-
-    const PANEL: Duration = Duration::from_micros(16_760);
 
     fn frames_in(cost: &FrameCost, budget: Duration, ceiling: u32) -> u32 {
         cost.frames(budget, ceiling)
@@ -1354,100 +1616,6 @@ mod tests {
             cost.skip <= cost.draw,
             "a skipped frame was costed above a drawn one"
         );
-    }
-
-    fn run_window(rate: &mut TickRate, start: Instant, ticks_per_frame: u64) -> Option<f64> {
-        let mut scale = None;
-        let mut tick = rate.start_tick;
-        while scale.is_none() {
-            tick += ticks_per_frame;
-            scale = rate.served(start + PANEL * (tick - rate.start_tick) as u32, tick);
-        }
-        scale
-    }
-
-    fn near_panel(scale: Option<f64>) -> bool {
-        scale.is_some_and(|s| (s - PANEL.as_secs_f64() / PRESENT.as_secs_f64()).abs() < 1e-3)
-    }
-
-    #[test]
-    fn a_worker_serving_two_ticks_a_frame_still_measures_the_panel() {
-        let start = Instant::now();
-        let mut rate = TickRate::new(start, 0);
-        let scale = run_window(&mut rate, start, 2);
-        assert!(near_panel(scale), "measured {scale:?}");
-    }
-
-    #[test]
-    fn a_pause_before_the_lock_returns_is_not_measured() {
-        let start = Instant::now();
-        let mut rate = TickRate::new(start, 0);
-        rate.served(start + PANEL * 10, 10);
-        let back = start + PANEL * 10 + Duration::from_secs(6);
-        rate.restart(back, 370);
-        let scale = run_window(&mut rate, back, 1);
-        assert!(near_panel(scale), "measured {scale:?}");
-    }
-
-    #[test]
-    fn a_tick_keeps_the_time_the_loop_sent_it() {
-        let ring = Arc::new(crate::audio::Ring::new(4096));
-        let handle = EmuHandle::spawn(
-            Box::new(slot_retro::MockCore::new()),
-            "mock".into(),
-            ring,
-            None,
-            None,
-        );
-        let sent = Instant::now();
-        handle.tick(PRESENT);
-        std::thread::sleep(Duration::from_millis(40));
-        match handle
-            .shared
-            .next_tick(0, Instant::now() + Duration::from_millis(1))
-        {
-            Wait::Tick(_, at) => assert!(
-                at.duration_since(sent) < Duration::from_millis(10),
-                "the tick was stamped when the worker read it, {:?} after it was sent",
-                at.duration_since(sent)
-            ),
-            _ => panic!("no tick"),
-        }
-    }
-
-    #[test]
-    fn a_fixed_panel_period_is_never_remeasured_from_a_slow_loop() {
-        let start = Instant::now();
-        let slow = PANEL + Duration::from_millis(3);
-        let mut fixed = TickRate::new(start, 0);
-        let mut free = TickRate::new(start, 0);
-        let (mut from_fixed, mut from_free) = (None, None);
-        for t in 1..=u64::from(RATE_WINDOW) {
-            let at = start + slow * t as u32;
-            from_fixed = from_fixed.or(lock_scale(true, &mut fixed, at, t));
-            from_free = from_free.or(lock_scale(false, &mut free, at, t));
-        }
-        assert_eq!(
-            from_fixed, None,
-            "a fixed panel period was re-measured from a late loop"
-        );
-        assert!(
-            from_free.is_some_and(|s| s > 1.1),
-            "a free period was not measured: {from_free:?}"
-        );
-    }
-
-    #[test]
-    fn a_window_with_a_stall_is_dropped() {
-        let start = Instant::now();
-        let mut rate = TickRate::new(start, 0);
-        rate.stalled();
-        let first: Vec<_> = (1..=u64::from(RATE_WINDOW))
-            .filter_map(|t| rate.served(start + PANEL * t as u32, t))
-            .collect();
-        assert!(first.is_empty(), "a stalled window gave {first:?}");
-        let next = start + PANEL * RATE_WINDOW;
-        assert!(near_panel(run_window(&mut rate, next, 1)));
     }
 
     #[test]

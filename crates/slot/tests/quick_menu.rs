@@ -1,11 +1,16 @@
 mod common;
 
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use common::{
     app_booting_at, app_booting_with_clock, app_playing_in, tmp_root_with_carts, Clock,
     CLOCK_IS_SET,
 };
 use slot::app::{App, Phase};
 use slot_input::{Action, Btn};
+use slot_power::{Battery, Charge, LedState, Platform as PowerPlatform, Power};
 use slot_store::{
     read_slot_state, write_slot_state, Appearance, BatteryDisplay, BezelPick, Blending, GbColors,
     GbPalette, Platform, Scale, Shader, SlotState, Stretch, WallpaperPick, Zone,
@@ -240,9 +245,9 @@ fn up_and_down_move_the_bar_and_wrap_at_the_ends() {
     );
     for want in [
         QuickRow::General,
+        QuickRow::Screen,
         QuickRow::Game,
         QuickRow::Controls,
-        QuickRow::Screen,
         QuickRow::Network,
         QuickRow::System,
         QuickRow::General,
@@ -279,6 +284,96 @@ fn fast_forward_steps_through_its_speeds_wraps_at_both_ends_and_saves_each_one()
             QuickValue::speed(want)
         );
     }
+}
+
+struct RefreshPanel {
+    root: PathBuf,
+    requests: Arc<Mutex<Vec<bool>>>,
+    events: Arc<Mutex<Vec<String>>>,
+    supported: bool,
+    high: bool,
+    fail_high: bool,
+}
+
+impl PowerPlatform for RefreshPanel {
+    fn supports_high_refresh(&self) -> bool {
+        self.supported
+    }
+
+    fn set_high_refresh(&mut self, high: bool) -> bool {
+        self.requests.lock().unwrap().push(high);
+        self.events.lock().unwrap().push(format!("refresh:{high}"));
+        self.high = high && !self.fail_high;
+        !high || !self.fail_high
+    }
+
+    fn high_refresh_enabled(&self) -> bool {
+        self.high
+    }
+
+    fn set_backlight(&mut self, step: u8) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("backlight:{step}"));
+    }
+
+    fn battery(&self) -> Option<Battery> {
+        None
+    }
+
+    fn charge(&self) -> Charge {
+        Charge::Unknown
+    }
+
+    fn set_led(&mut self, _: LedState) {}
+
+    fn poweroff(&mut self) -> ! {
+        panic!("test platform")
+    }
+
+    fn restart(&mut self) -> ! {
+        panic!("test platform")
+    }
+
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn now(&self) -> i64 {
+        CLOCK_IS_SET
+    }
+
+    fn set_clock(&mut self, _: i64) {}
+
+    fn set_rumble(&mut self, _: u16) {}
+}
+
+type RefreshRequests = Arc<Mutex<Vec<bool>>>;
+type RefreshEvents = Arc<Mutex<Vec<String>>>;
+
+fn refresh_panel(a: &mut App, root: &Path, supported: bool, fail_high: bool) -> RefreshRequests {
+    refresh_panel_with_events(a, root, supported, fail_high).0
+}
+
+fn refresh_panel_with_events(
+    a: &mut App,
+    root: &Path,
+    supported: bool,
+    fail_high: bool,
+) -> (RefreshRequests, RefreshEvents) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let panel = RefreshPanel {
+        root: root.to_path_buf(),
+        requests: requests.clone(),
+        events: events.clone(),
+        supported,
+        high: false,
+        fail_high,
+    };
+    a.set_power(Power::new(Box::new(panel), Duration::from_secs(60)));
+    (requests, events)
 }
 
 #[test]
@@ -433,40 +528,44 @@ fn screen_opens_a_page_of_its_own_and_b_comes_back_to_it() {
 }
 
 #[test]
-fn each_systems_frame_blending_steps_off_mix_lcd_ghosting_wraps_and_saves_alone() {
-    let saved = |d: &TempDir| {
-        let s = read_slot_state(d.path());
-        (s.blending_gba, s.blending_gb, s.blending_gbc)
-    };
-    for row in [
+fn each_systems_authentic_frame_blending_defaults_to_ghosting_and_saves_alone() {
+    let rows = [
         QuickRow::GbaBlending,
         QuickRow::GbBlending,
         QuickRow::GbcBlending,
-    ] {
-        let (d, mut a, _) = on_carousel();
+    ];
+    for row in rows {
+        let (d, mut a, _) = on_carousel_with(SlotState {
+            shader_gba: Shader::Authentic,
+            shader_gb: Shader::Authentic,
+            shader_gbc: Shader::Authentic,
+            ..SlotState::default()
+        });
         open_at(&mut a, row);
-        assert_eq!(
-            a.quick_value(row),
-            Some(QuickValue::Off),
-            "{row:?} did not open on the default, which is off"
-        );
-        for (btn, want, shown) in [
-            (Btn::Right, Blending::Mix, QuickValue::Mix),
-            (Btn::Right, Blending::Ghosting, QuickValue::Ghosting),
-            (Btn::Right, Blending::Off, QuickValue::Off),
-            (Btn::Left, Blending::Ghosting, QuickValue::Ghosting),
-            (Btn::Left, Blending::Mix, QuickValue::Mix),
+        assert_eq!(a.quick_value(row), Some(QuickValue::Ghosting));
+        for (btn, shown) in [
+            (Btn::Right, QuickValue::Off),
+            (Btn::Right, QuickValue::Mix),
+            (Btn::Right, QuickValue::Ghosting),
+            (Btn::Left, QuickValue::Mix),
+            (Btn::Left, QuickValue::Off),
         ] {
             press(&mut a, btn);
-            let off = Blending::Off;
-            let alone = match row {
-                QuickRow::GbaBlending => (want, off, off),
-                QuickRow::GbBlending => (off, want, off),
-                _ => (off, off, want),
-            };
-            assert_eq!(saved(&d), alone, "{row:?} {btn:?}");
             assert_eq!(a.quick_value(row), Some(shown), "{row:?} {btn:?}");
+            let reopened = App::boot(d.path());
+            for other in rows {
+                let expected = if other == row {
+                    shown
+                } else {
+                    QuickValue::Ghosting
+                };
+                assert_eq!(reopened.quick_value(other), Some(expected), "{other:?}");
+            }
         }
+        let saved = read_slot_state(d.path());
+        assert_eq!(saved.blending_gba, Blending::Off);
+        assert_eq!(saved.blending_gb, Blending::Off);
+        assert_eq!(saved.blending_gbc, Blending::Off);
     }
 }
 
@@ -482,7 +581,9 @@ fn each_platform_keeps_its_own_shader_wraps_and_starts_on_grid_and_simpletex() {
     for (btn, want, shown) in [
         (Btn::Right, Shader::Dot, QuickValue::Dot),
         (Btn::Right, Shader::Shimmerless, QuickValue::Shimmerless),
+        (Btn::Right, Shader::Authentic, QuickValue::Authentic),
         (Btn::Right, Shader::Off, QuickValue::Off),
+        (Btn::Left, Shader::Authentic, QuickValue::Authentic),
         (Btn::Left, Shader::Shimmerless, QuickValue::Shimmerless),
         (Btn::Left, Shader::Dot, QuickValue::Dot),
         (Btn::Left, Shader::Grid, QuickValue::Grid),
@@ -599,9 +700,10 @@ fn select_start_on_about_still_restarts() {
 }
 
 #[test]
-fn tools_sits_between_screen_and_system() {
+fn tools_sits_between_controls_and_system() {
     let at = |row| QuickRow::MAIN.iter().position(|r| *r == row);
-    assert_eq!(at(QuickRow::Network), at(QuickRow::Screen).map(|i| i + 1));
+    assert_eq!(at(QuickRow::Screen), at(QuickRow::General).map(|i| i + 1));
+    assert_eq!(at(QuickRow::Network), at(QuickRow::Controls).map(|i| i + 1));
     assert_eq!(at(QuickRow::System), at(QuickRow::Network).map(|i| i + 1));
     assert_eq!(QuickRow::Network.label(), "Tools");
     assert_eq!(QuickRow::General.label(), "Shelf");
@@ -614,6 +716,46 @@ fn tools_sits_between_screen_and_system() {
     assert_eq!(a.quick_menu(), Some(QuickRow::Server));
     press(&mut a, Btn::B);
     assert_eq!(a.quick_menu(), Some(QuickRow::Network));
+}
+
+#[test]
+fn shelf_system_opens_apex_menu_and_persists_language() {
+    let (d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::System);
+    press(&mut a, Btn::A);
+    assert_eq!(a.quick_menu(), Some(QuickRow::Apex));
+    press(&mut a, Btn::A);
+    assert_eq!(a.quick_menu(), Some(QuickRow::ApexPerf));
+    for _ in 0..5 {
+        press(&mut a, Btn::Down);
+    }
+    assert_eq!(a.quick_menu(), Some(QuickRow::ApexLanguage));
+    press(&mut a, Btn::Right);
+    assert_eq!(
+        slot_store::read_apex_state(d.path()).language,
+        slot_store::Language::Spanish
+    );
+    press(&mut a, Btn::B);
+    assert_eq!(a.quick_menu(), Some(QuickRow::Apex));
+}
+
+#[test]
+fn apex_led_toggle_updates_led_state_immediately() {
+    let (d, mut a, _) = on_carousel();
+    assert_eq!(a.led_state(), slot_power::LedState::Running);
+    open_at(&mut a, QuickRow::ApexLed);
+    press(&mut a, Btn::Right);
+    assert_eq!(
+        slot_store::read_apex_state(d.path()).led_mode,
+        slot_store::LedMode::NightOff
+    );
+    assert_eq!(a.led_state(), slot_power::LedState::Off);
+    press(&mut a, Btn::Left);
+    assert_eq!(
+        slot_store::read_apex_state(d.path()).led_mode,
+        slot_store::LedMode::Normal
+    );
+    assert_eq!(a.led_state(), slot_power::LedState::Running);
 }
 
 #[test]
@@ -881,7 +1023,7 @@ fn fake_faces(a: &mut App) {
     let id = TexId::from_raw;
     a.set_quick_menu_faces(QuickMenuFaces {
         labels: (0..QuickRow::ALL.len())
-            .map(|i| [(id(1000 + i), 200, 40), (id(1100 + i), 200, 40)])
+            .map(|i| [(id(1000 + i), 200, 40), (id(1500 + i), 200, 40)])
             .collect(),
         pointer: (id(700), 32, 48),
         values: (0..QuickValue::ALL.len())
@@ -925,7 +1067,7 @@ fn fake_faces(a: &mut App) {
 
 fn label(row: QuickRow, lit: bool) -> usize {
     if lit {
-        1100 + row.index()
+        1500 + row.index()
     } else {
         1000 + row.index()
     }
@@ -1298,11 +1440,13 @@ fn the_game_boy_page_steps_the_palette_from_auto() {
         QuickRow::SCREEN_GB,
         [
             QuickRow::GbShader,
+            QuickRow::GbModel,
             QuickRow::GbOverlay,
             QuickRow::GbColourCorrection,
             QuickRow::GbBlending,
             QuickRow::GbPalette,
             QuickRow::GbBezel,
+            QuickRow::GbReflection,
             QuickRow::GbScale,
             QuickRow::GbStretch,
         ]
@@ -1337,7 +1481,7 @@ fn no_row_in_hand_runs_its_value_into_its_label() {
             .enumerate()
             .map(|(i, r)| {
                 let w = slot_ui::quick_label_face(*r, true).w;
-                [(id(1000 + i), w, 40), (id(1100 + i), w, 40)]
+                [(id(1000 + i), w, 40), (id(1500 + i), w, 40)]
             })
             .collect(),
         pointer: (id(700), 32, 48),
@@ -1384,7 +1528,7 @@ fn no_row_in_hand_runs_its_value_into_its_label() {
             }
             open_at(&mut a, row);
             let out = frame(&a);
-            let [lx, _, lw, _] = placed(&out, 1100 + row.index()).expect("the lit label");
+            let [lx, _, lw, _] = placed(&out, 1500 + row.index()).expect("the lit label");
             let label_ends = lx + lw - MENU_PAD as f32;
             let lit_value = QuickValue::ALL
                 .iter()
@@ -1766,6 +1910,106 @@ fn lid_power_off_steps_through_its_minutes_wraps_and_saves() {
 }
 
 #[test]
+fn a_supported_panel_uses_high_refresh_by_default_before_entering_a_game() {
+    let (d, mut a, _) = on_carousel();
+    let requests = refresh_panel(&mut a, d.path(), true, false);
+    assert_eq!(*requests.lock().unwrap(), [true]);
+    assert!(read_slot_state(d.path()).high_refresh);
+    open_at(&mut a, QuickRow::GbaShader);
+    for _ in 0..QuickRow::GbaShader.shown(&a.hidden_rows()).len() {
+        press(&mut a, Btn::Down);
+    }
+    assert_eq!(a.quick_menu(), Some(QuickRow::GbaShader));
+    assert_eq!(*requests.lock().unwrap(), [true]);
+}
+
+#[test]
+fn an_unsupported_panel_receives_no_refresh_request() {
+    let (d, mut a, _) = on_carousel();
+    let requests = refresh_panel(&mut a, d.path(), false, false);
+    let before = std::fs::read(d.path().join("Config/slot.state")).unwrap();
+    open_at(&mut a, QuickRow::GbaShader);
+    for _ in 0..QuickRow::GbaShader.shown(&a.hidden_rows()).len() {
+        press(&mut a, Btn::Down);
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(
+        std::fs::read(d.path().join("Config/slot.state")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_failed_default_refresh_request_is_not_persisted_as_enabled() {
+    let (d, mut a, _) = on_carousel();
+    let requests = refresh_panel(&mut a, d.path(), true, true);
+    assert_eq!(*requests.lock().unwrap(), [true]);
+    open_at(&mut a, QuickRow::Rewind);
+    press(&mut a, Btn::Right);
+    assert!(!read_slot_state(d.path()).high_refresh);
+}
+
+#[test]
+fn an_explicit_60_hz_diagnostic_setting_is_honoured_at_boot() {
+    let (d, mut a, _) = on_carousel_with(SlotState {
+        high_refresh: false,
+        ..SlotState::default()
+    });
+    let (requests, events) = refresh_panel_with_events(&mut a, d.path(), true, false);
+    assert_eq!(*requests.lock().unwrap(), [false]);
+    assert_eq!(*events.lock().unwrap(), ["refresh:false", "backlight:6"]);
+    assert!(!read_slot_state(d.path()).high_refresh);
+}
+
+#[test]
+fn cold_boot_blanks_the_backlight_while_switching_to_high_refresh() {
+    let (d, mut a, _) = on_carousel();
+    let (_, events) = refresh_panel_with_events(&mut a, d.path(), true, false);
+    assert_eq!(
+        *events.lock().unwrap(),
+        ["backlight:0", "refresh:true", "backlight:6"]
+    );
+}
+
+#[test]
+fn screen_general_toggles_refresh_rate_between_120_and_60_hz() {
+    let (d, mut a, _) = on_carousel();
+    refresh_panel(&mut a, d.path(), true, false);
+    assert_eq!(a.refresh_hz(), 120);
+    assert_eq!(
+        a.quick_value(QuickRow::RefreshRate),
+        Some(QuickValue::Hz120)
+    );
+
+    open_at(&mut a, QuickRow::RefreshRate);
+    press(&mut a, Btn::Right);
+    assert_eq!(a.refresh_hz(), 60);
+    assert_eq!(a.quick_value(QuickRow::RefreshRate), Some(QuickValue::Hz60));
+    assert!(!read_slot_state(d.path()).high_refresh);
+
+    press(&mut a, Btn::Left);
+    assert_eq!(a.refresh_hz(), 120);
+    assert_eq!(
+        a.quick_value(QuickRow::RefreshRate),
+        Some(QuickValue::Hz120)
+    );
+    assert!(read_slot_state(d.path()).high_refresh);
+
+    press(&mut a, Btn::A);
+    assert_eq!(a.refresh_hz(), 60);
+    assert_eq!(a.quick_value(QuickRow::RefreshRate), Some(QuickValue::Hz60));
+    assert!(!read_slot_state(d.path()).high_refresh);
+
+    let (d2, mut a2, _) = on_carousel();
+    refresh_panel(&mut a2, d2.path(), true, true);
+    assert_eq!(a2.refresh_hz(), 60);
+    assert_eq!(
+        a2.quick_value(QuickRow::RefreshRate),
+        Some(QuickValue::Hz60)
+    );
+}
+
+#[test]
 fn scale_rows_offer_only_choices_that_differ() {
     let (_d, mut a, _) = on_carousel();
     a.set_panel((720, 480));
@@ -1853,13 +2097,18 @@ fn gba_skips_shimmerless_on_a_three_by_two_panel_and_keeps_it_on_four_by_three()
     press(&mut a, Btn::Right);
     assert_eq!(a.quick_value(QuickRow::GbaShader), Some(QuickValue::Dot));
     press(&mut a, Btn::Right);
+    assert_eq!(
+        a.quick_value(QuickRow::GbaShader),
+        Some(QuickValue::Authentic)
+    );
+    press(&mut a, Btn::Right);
     assert_eq!(a.quick_value(QuickRow::GbaShader), Some(QuickValue::Off));
     assert_eq!(read_slot_state(d.path()).shader_gba, Shader::Off);
     press(&mut a, Btn::Left);
-    assert_eq!(read_slot_state(d.path()).shader_gba, Shader::Dot);
+    assert_eq!(read_slot_state(d.path()).shader_gba, Shader::Authentic);
 
     a.set_panel((640, 480));
-    press(&mut a, Btn::Right);
+    press(&mut a, Btn::Left);
     assert_eq!(
         a.quick_value(QuickRow::GbaShader),
         Some(QuickValue::Shimmerless)
@@ -1991,4 +2240,19 @@ fn battery_display_steps_through_its_three_choices_and_is_saved() {
         a.quick_value(QuickRow::BatteryDisplay),
         Some(QuickValue::Percentage)
     );
+}
+
+#[test]
+fn light_theme_quick_menu_uses_light_status_ink_on_single_panel() {
+    let (_d, mut a, _) = on_carousel_with(SlotState {
+        appearance: Appearance::Light,
+        ..SlotState::default()
+    });
+    assert_eq!(a.status_ink(), slot_ui::footer_ink(true));
+    a.apply(Action::QuickMenu);
+    assert!(matches!(a.phase(), Phase::QuickMenu { .. }));
+    assert_eq!(a.status_ink(), slot_ui::footer_ink(false));
+    press(&mut a, Btn::B);
+    assert!(matches!(a.phase(), Phase::Shelf));
+    assert_eq!(a.status_ink(), slot_ui::footer_ink(true));
 }

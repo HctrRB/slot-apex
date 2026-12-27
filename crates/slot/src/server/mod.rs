@@ -1,3 +1,4 @@
+mod apex;
 mod carts;
 mod files;
 mod games;
@@ -34,6 +35,18 @@ pub fn route(root: &Path, req: Request) -> Reply {
         Some("fs") => files::fs(root, req),
         Some("tags") => games::tags(req),
         Some("games") => games::games(root, req),
+        Some("apex-state") => apex::apex_state(root, req),
+        Some("boot-videos") => apex::boot_videos(root, req),
+        Some("cheats") => apex::cheats(root, req),
+        Some("retroachievements") => apex::retroachievements(root, req),
+        Some("shaders") => apex::shaders(root, req),
+        Some("bgm") => apex::bgm(root, req),
+        Some("bios") => apex::bios(root, req),
+        Some("backup.zip") => apex::backup_zip(root, req),
+        Some("playtime") => apex::playtime(root, req),
+        Some("telemetry") => apex::telemetry(req),
+        Some("save-backups") => apex::save_backups(root, req),
+        Some("patches") => apex::patches(root, req),
         Some(name) if files::folder(name).is_some() => files::resource(root, req),
         _ => Reply::error(404, "not found"),
     }

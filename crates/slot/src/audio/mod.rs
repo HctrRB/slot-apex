@@ -1,4 +1,5 @@
 mod alsa;
+pub mod dsp;
 #[cfg(feature = "host")]
 mod host;
 mod jack;
@@ -12,6 +13,7 @@ mod usb;
 pub mod volume;
 
 pub use alsa::AlsaSink;
+pub use dsp::{AudioDsp, MonoMode, SpeakerEq, VolumeBoost};
 #[cfg(feature = "host")]
 pub use host::HostAudio;
 pub use jack::{follows_jack, Jack, RouteWatch};

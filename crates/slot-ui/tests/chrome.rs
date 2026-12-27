@@ -20,6 +20,7 @@ fn cart() -> Cart {
         code: String::new(),
         shell: None,
         title: "POKEMON EMER".into(),
+        sealed: false,
         tags: Vec::new(),
     }
 }
@@ -33,6 +34,7 @@ fn pak() -> Cart {
         code: String::new(),
         shell: None,
         title: "TETRIS".into(),
+        sealed: false,
         tags: Vec::new(),
     }
 }

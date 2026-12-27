@@ -6,7 +6,10 @@ vars:
   GAMBATTE_HOST: vendor/gambatte_libretro.dylib
   MGBA_COMMIT: e31759b24e7a4e3899285ff720d7b573ac328ae7
   GPSP_COMMIT: 7b2dd37394e2822110cacef321e9bb291a305b77
+  CHEATS_DB_COMMIT: 25da22340889d04bd6e3a8c116d2750af4157d4f
   GAMBATTE_COMMIT: 77f2567d718b8973d02caa2daa8dce4953faf811
+  ARMGBA_COMMIT: 83fe07bcd8fed3c978d23203b5b4a927c7afb4d7
+  ARQULATORS_COMMIT: bba251512a00b651696b77c15f46d54abb38c24c
   DSPERATE_COMMIT: 0688b410e0fc7f373023a7b4b0eb6caf48ce5f6d
   EXFATPROGS_VERSION: 1.4.3
   EXFATPROGS_SHA256: 4b5052cba6ff9f6dcb1c63eeeac328620472c5b0b3caf3d38e4ada50e75469d3
@@ -132,7 +135,7 @@ tasks:
       - ln -s "{{.ROOT_DIR}}/vendor" "{{.WT}}/vendor"
       - cd "{{.WT}}" && CARGO_TARGET_DIR="{{.ROOT_DIR}}/target-check" task lint lint:device lint:nds test test:card
       - git worktree remove --force "{{.WT}}"
-      - 'git tag -a "{{.VERSION}}" -m "slot {{.VERSION}}" -m "Checked: {{.SHA}}" {{.SHA}}'
+      - 'git tag -a "{{.VERSION}}" -m "slotty {{.VERSION}}" -m "Checked: {{.SHA}}" {{.SHA}}'
 
   check:
     desc: Everything a CI run would do
@@ -193,6 +196,12 @@ tasks:
         file {{.GPSP_HOST}} | grep -q Mach-O
         echo "fetched {{.GPSP_HOST}}"
 
+  core:mgba:test:
+    desc: Check that mGBA keeps the selected flash save bank through a state mask
+    deps: [core:mgba:host]
+    cmds:
+      - sh cores/mgba/test/run.sh target/mgba/mgba {{.CORE}}
+
   core:gambatte:host:
     desc: Fetch the host Gambatte core from the libretro buildbot
     status:
@@ -235,6 +244,65 @@ tasks:
         mv "$tmp/{{.TTF}}" "{{.ASSETS}}/{{.TTF}}"
         mv "$tmp/LICENSE" "{{.ASSETS}}/{{.TTF}}.LICENSE.txt"
         echo "fetched {{.ASSETS}}/{{.TTF}}"
+
+  labels:index:
+    desc: Rebuild the CRC32 index of LaunchBox cart fronts that Artwork.pack is built from
+    cmds:
+      - |
+        set -euo pipefail
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        curl -fsSL -o "$tmp/Metadata.zip" https://gamesdb.launchbox-app.com/Metadata.zip
+        unzip -q "$tmp/Metadata.zip" Metadata.xml -d "$tmp"
+        dat=https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/no-intro
+        for p in Game%20Boy Game%20Boy%20Color Game%20Boy%20Advance; do
+          curl -fsSL -o "$tmp/$p.dat" "$dat/Nintendo%20-%20$p.dat"
+        done
+        cargo run --release -q -p slot-labels --example launchbox-index -- "$tmp/Metadata.xml" \
+          "$tmp/Game%20Boy.dat" "$tmp/Game%20Boy%20Color.dat" "$tmp/Game%20Boy%20Advance.dat" \
+          > crates/slot-labels/data/launchbox.tsv
+
+  labels:pack:
+    desc: Build the optional dist-device/Artwork.pack from the LaunchBox index, CACHE keeps downloads
+    vars:
+      CACHE: '{{.CACHE | default "target/artwork-cache"}}'
+    cmds:
+      - |
+        set -euo pipefail
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        mkdir -p dist-device
+        dat=https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/no-intro
+        for p in Game%20Boy Game%20Boy%20Color Game%20Boy%20Advance; do
+          curl -fsSL -o "$tmp/$p.dat" "$dat/Nintendo%20-%20$p.dat"
+        done
+        cargo run --release -q -p slot-labels --example artwork-pack -- \
+          crates/slot-labels/data/launchbox.tsv "{{.CACHE}}" dist-device/Artwork.pack \
+          "$tmp/Game%20Boy.dat" "$tmp/Game%20Boy%20Color.dat" "$tmp/Game%20Boy%20Advance.dat"
+        ls -l dist-device/Artwork.pack
+
+  cheats:pack:
+    desc: >-
+      Build Cheats.pack, OUT defaults to dist-device/Cheats.pack, from the libretro database's
+      GB, GBC and GBA cheats and No-Intro dats at CHEATS_DB_COMMIT
+    vars:
+      OUT: '{{.OUT | default "dist-device/Cheats.pack"}}'
+    cmds:
+      - |
+        set -euo pipefail
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        git -C "$tmp" init -q db
+        git -C "$tmp/db" remote add origin https://github.com/libretro/libretro-database.git
+        git -C "$tmp/db" sparse-checkout set --no-cone \
+          '/cht/Nintendo - Game Boy*/' '/metadat/no-intro/Nintendo - Game Boy*.dat'
+        git -C "$tmp/db" fetch -q --depth 1 --filter=blob:none origin {{.CHEATS_DB_COMMIT}}
+        git -C "$tmp/db" checkout -q FETCH_HEAD
+        dat="$tmp/db/metadat/no-intro/Nintendo - Game Boy"
+        mkdir -p "$(dirname '{{.OUT}}')"
+        cargo run --release -q -p slot-labels --example cheats-pack -- "$tmp/db/cht" '{{.OUT}}' \
+          "$dat.dat" "$dat Color.dat" "$dat Advance.dat"
+        ls -l '{{.OUT}}'
 
   sdcard:
     desc: Create an empty content root, ROOT defaults to ./sdcard
@@ -492,6 +560,55 @@ tasks:
         vendor/gambatte-src.sha vendor/gambatte-src.meta
       - task: core:gambatte
 
+  core:armgba:
+    desc: >-
+      Build the aarch64 linux arqGBA core from its pinned source archive, which ships beside it
+      as its GPL-2.0 section 3(a) corresponding source
+    status:
+      - test -f vendor/armgba_libretro.so
+      - test -f vendor/armgba-src.tar.gz
+      - test "$(cat vendor/armgba-src.sha 2>/dev/null)" = "{{.ARMGBA_COMMIT}}"
+      - test "$(cat vendor/armgba_libretro.so.meta 2>/dev/null)" = "$(sh cores/armgba/build.sh stamp {{.ARMGBA_COMMIT}} {{.ARQULATORS_COMMIT}})"
+      - test "$(cat vendor/armgba-src.meta 2>/dev/null)" = "$(sh cores/armgba/build.sh stamp {{.ARMGBA_COMMIT}} {{.ARQULATORS_COMMIT}})"
+    cmds:
+      - |
+        set -euo pipefail
+        mkdir -p vendor
+        rm -f vendor/armgba_libretro.so vendor/armgba_libretro.so.meta \
+              vendor/armgba-src.tar.gz vendor/armgba-src.sha vendor/armgba-src.meta
+        stage="$(mktemp -d)"
+        trap 'rm -rf "$stage"' EXIT
+        curl -fsSL "https://github.com/Arqulation/arqGBA/archive/{{.ARMGBA_COMMIT}}.tar.gz" \
+          | tar -xz -C "$stage"
+        curl -fsSL "https://github.com/Arqulation/Arqulators/archive/{{.ARQULATORS_COMMIT}}.tar.gz" \
+          | tar -xz -C "$stage"
+        rmdir "$stage/arqGBA-{{.ARMGBA_COMMIT}}/arqulators"
+        mv "$stage/Arqulators-{{.ARQULATORS_COMMIT}}" "$stage/arqGBA-{{.ARMGBA_COMMIT}}/arqulators"
+        COPYFILE_DISABLE=1 tar --no-xattrs -czf vendor/armgba-src.tar.gz -C "$stage" "arqGBA-{{.ARMGBA_COMMIT}}"
+        tar -tzf vendor/armgba-src.tar.gz | grep "^arqGBA-{{.ARMGBA_COMMIT}}/CMakeLists.txt$" > /dev/null
+        tar -tzf vendor/armgba-src.tar.gz | grep "^arqGBA-{{.ARMGBA_COMMIT}}/arqulators/CMakeLists.txt$" > /dev/null
+        if tar -tzf vendor/armgba-src.tar.gz | grep -q "/\._"; then
+          echo "unexpected AppleDouble file in vendor/armgba-src.tar.gz" >&2
+          exit 1
+        fi
+      - task: device:sh
+        vars:
+          CMD: >-
+            sh cores/armgba/build.sh build {{.ARMGBA_COMMIT}} {{.ARQULATORS_COMMIT}}
+            vendor/armgba-src.tar.gz target-device/armgba vendor/armgba_libretro.so
+      - file vendor/armgba_libretro.so | grep -q aarch64
+      - echo "{{.ARMGBA_COMMIT}}" > vendor/armgba-src.sha
+      - cp vendor/armgba_libretro.so.meta vendor/armgba-src.meta
+      - 'echo "built vendor/armgba_libretro.so from vendor/armgba-src.tar.gz @ {{.ARMGBA_COMMIT}} (arqulators {{.ARQULATORS_COMMIT}})"'
+
+  core:armgba:update:
+    desc: Refetch armGBA's source archive and rebuild the core from it, even if the set is current
+    cmds:
+      - >-
+        rm -f vendor/armgba_libretro.so vendor/armgba_libretro.so.meta vendor/armgba-src.tar.gz
+        vendor/armgba-src.sha vendor/armgba-src.meta
+      - task: core:armgba
+
   core:gpsp:test:
     desc: Prove gpSP's Advance Wars session-flip patch still fixes what it was written for
     deps: [ core:gpsp ]
@@ -535,7 +652,14 @@ tasks:
         if [ "$(uname -s)-$(uname -m)" = "Linux-aarch64" ]; then
           sh -c '{{.CMD}}'
         else
-          docker run --rm --platform linux/arm64 -v "$PWD":/src -w /src rust:1-bullseye sh -c '{{.CMD}}'
+          set --
+          if [ -f .git ]; then
+            # Worktrees point outside /src; preserve those paths inside the container.
+            common_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
+            git_dir="$(git rev-parse --absolute-git-dir)"
+            set -- -v "$common_dir:$common_dir:ro" -v "$git_dir:$git_dir:ro"
+          fi
+          docker run --rm --platform linux/arm64 "$@" -v "$PWD":/src -w /src rust:1-bullseye sh -c '{{.CMD}}'
         fi
 
   build:device:
@@ -575,7 +699,7 @@ tasks:
 
   dist:device:
     desc: Build the SD2 tree for an H700 device, OUT defaults to ./dist-device
-    deps: [ core:device, core:gpsp, core:gambatte, fsck:exfat, build:device, web ]
+    deps: [ core:device, core:gpsp, core:gambatte, core:armgba, fsck:exfat, build:device, web ]
     vars:
       OUT: '{{.OUT | default "dist-device"}}'
     cmds:
@@ -584,15 +708,18 @@ tasks:
         vars:
           CMD: ./target-device/device/slot --init-root {{.OUT}}
       - cp target-device/device/slot {{.OUT}}/System/slot
+      - cp crates/slot-achievements/retroachievements.toml.example {{.OUT}}/Config/
       - cp -R card/System/* {{.OUT}}/System/
       - cp -R web/dist {{.OUT}}/System/web
-      - for d in Bezels Labels Wallpapers; do cp card/$d/README.txt {{.OUT}}/$d/; done
+      - for d in Bezels Cheats Labels Wallpapers; do cp card/$d/README.txt {{.OUT}}/$d/; done
       - file vendor/mgba_libretro.so | grep -q aarch64
       - file vendor/gpsp_libretro.so | grep -q aarch64
       - file vendor/gambatte_libretro.so | grep -q aarch64
+      - file vendor/armgba_libretro.so | grep -q aarch64
       - cp vendor/mgba_libretro.so {{.OUT}}/System/
       - cp vendor/gpsp_libretro.so {{.OUT}}/System/
       - cp vendor/gambatte_libretro.so {{.OUT}}/System/
+      - cp vendor/armgba_libretro.so {{.OUT}}/System/
       - cp vendor/fsck.exfat {{.OUT}}/System/
       - cp -r licenses {{.OUT}}/System/licenses
       - cp vendor/exfatprogs-{{.EXFATPROGS_VERSION}}.tar.gz {{.OUT}}/System/licenses/
@@ -614,6 +741,14 @@ tasks:
         done
       - |
         set -euo pipefail
+        sha="$(cat vendor/armgba-src.sha)"
+        cp vendor/armgba-src.tar.gz "{{.OUT}}/System/licenses/armgba-${sha}.tar.gz"
+        cp vendor/armgba-src.meta "{{.OUT}}/System/licenses/armgba-${sha}.meta"
+        for p in cores/armgba/*.patch; do
+          cp "$p" "{{.OUT}}/System/licenses/armgba-$(basename "$p")"
+        done
+      - |
+        set -euo pipefail
         commit="$(grep '^commit=' vendor/mgba_libretro.so.meta | cut -d= -f2)"
         cp vendor/mgba_libretro.so.meta "{{.OUT}}/System/licenses/mgba-${commit}.meta"
         for p in cores/mgba/*.patch; do
@@ -623,7 +758,7 @@ tasks:
 
   dist:device:ds:
     desc: Build the SD2 tree for the RG DS+, OUT defaults to ./dist-device-ds
-    deps: [ core:device, core:gpsp, core:gambatte, core:dsperate, fsck:exfat, build:device:ds, web ]
+    deps: [ core:device, core:gpsp, core:gambatte, core:armgba, core:dsperate, fsck:exfat, build:device:ds, web ]
     vars:
       OUT: '{{.OUT | default "dist-device-ds"}}'
     cmds:
@@ -638,9 +773,11 @@ tasks:
       - file vendor/mgba_libretro.so | grep -q aarch64
       - file vendor/gpsp_libretro.so | grep -q aarch64
       - file vendor/gambatte_libretro.so | grep -q aarch64
+      - file vendor/armgba_libretro.so | grep -q aarch64
       - cp vendor/mgba_libretro.so {{.OUT}}/System/
       - cp vendor/gpsp_libretro.so {{.OUT}}/System/
       - cp vendor/gambatte_libretro.so {{.OUT}}/System/
+      - cp vendor/armgba_libretro.so {{.OUT}}/System/
       - file vendor/slot_ds.so | grep -q aarch64
       - cp vendor/slot_ds.so {{.OUT}}/System/
       - cp vendor/fsck.exfat {{.OUT}}/System/
@@ -664,6 +801,14 @@ tasks:
         done
       - |
         set -euo pipefail
+        sha="$(cat vendor/armgba-src.sha)"
+        cp vendor/armgba-src.tar.gz "{{.OUT}}/System/licenses/armgba-${sha}.tar.gz"
+        cp vendor/armgba-src.meta "{{.OUT}}/System/licenses/armgba-${sha}.meta"
+        for p in cores/armgba/*.patch; do
+          cp "$p" "{{.OUT}}/System/licenses/armgba-$(basename "$p")"
+        done
+      - |
+        set -euo pipefail
         commit="$(grep '^commit=' vendor/mgba_libretro.so.meta | cut -d= -f2)"
         cp vendor/mgba_libretro.so.meta "{{.OUT}}/System/licenses/mgba-${commit}.meta"
         for p in cores/mgba/*.patch; do
@@ -679,14 +824,14 @@ tasks:
 
   deploy:device:
     desc: Build and push onto a device over adb, then restart it. SD defaults to /mnt/sdcard
-    deps: [ core:device, core:gpsp, core:gambatte, fsck:exfat, build:device ]
+    deps: [ core:device, core:gpsp, core:gambatte, core:armgba, fsck:exfat, build:device ]
     cmds:
       - task: deploy:push
         vars: { SD: '{{.SD}}' }
 
   deploy:all:
     desc: Build and push onto every attached adb device, then restart each. SD defaults to /mnt/sdcard
-    deps: [ core:device, core:gpsp, core:gambatte, fsck:exfat, build:device ]
+    deps: [ core:device, core:gpsp, core:gambatte, core:armgba, fsck:exfat, build:device ]
     vars:
       SERIALS:
         sh: adb devices | awk 'NR > 1 && $2 == "device" {print $1}'
@@ -708,14 +853,17 @@ tasks:
       - file vendor/mgba_libretro.so | grep -q aarch64
       - file vendor/gpsp_libretro.so | grep -q aarch64
       - file vendor/gambatte_libretro.so | grep -q aarch64
+      - file vendor/armgba_libretro.so | grep -q aarch64
       - "{{.ADB}} push target-device/device/slot '{{.SD}}/System/slot'"
       - for f in card/System/*; do {{.ADB}} push "$f" '{{.SD}}/System/'; done
       - "{{.ADB}} push vendor/mgba_libretro.so '{{.SD}}/System/mgba_libretro.so'"
       - "{{.ADB}} push vendor/gpsp_libretro.so '{{.SD}}/System/gpsp_libretro.so'"
       - "{{.ADB}} push vendor/gambatte_libretro.so '{{.SD}}/System/gambatte_libretro.so'"
+      - "{{.ADB}} push vendor/armgba_libretro.so '{{.SD}}/System/armgba_libretro.so'"
       - "{{.ADB}} push vendor/fsck.exfat '{{.SD}}/System/fsck.exfat'"
       - "{{.ADB}} push licenses '{{.SD}}/System/'"
       - "{{.ADB}} push vendor/exfatprogs-{{.EXFATPROGS_VERSION}}.tar.gz '{{.SD}}/System/licenses/'"
+      - "{{.ADB}} push crates/slot-achievements/retroachievements.toml.example '{{.SD}}/Config/'"
       - |
         set -euo pipefail
         sha="$(cat vendor/gpsp-src.sha)"
@@ -731,6 +879,14 @@ tasks:
         {{.ADB}} push vendor/gambatte-src.meta "{{.SD}}/System/licenses/gambatte-${sha}.meta"
         for p in cores/gambatte/*.patch; do
           {{.ADB}} push "$p" "{{.SD}}/System/licenses/gambatte-$(basename "$p")"
+        done
+      - |
+        set -euo pipefail
+        sha="$(cat vendor/armgba-src.sha)"
+        {{.ADB}} push vendor/armgba-src.tar.gz "{{.SD}}/System/licenses/armgba-${sha}.tar.gz"
+        {{.ADB}} push vendor/armgba-src.meta "{{.SD}}/System/licenses/armgba-${sha}.meta"
+        for p in cores/armgba/*.patch; do
+          {{.ADB}} push "$p" "{{.SD}}/System/licenses/armgba-$(basename "$p")"
         done
       - |
         set -euo pipefail

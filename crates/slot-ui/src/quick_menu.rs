@@ -122,6 +122,20 @@ pub enum QuickRow {
     GbcBlending,
     GbBlending,
     Blending,
+    Cheats,
+    CheatList,
+    Achievements,
+    AchievementList,
+    Apex,
+    PlayApex,
+    ApexPerf,
+    ApexHud,
+    ApexSpeakerEq,
+    ApexVolumeBoost,
+    ApexLed,
+    ApexLanguage,
+    GbModel,
+    Model,
     Guide,
     ScGuide,
     ScMenu,
@@ -145,12 +159,17 @@ pub enum QuickRow {
     GbOverlay,
     GbcOverlay,
     Overlay,
+    GbaReflection,
+    GbReflection,
+    GbcReflection,
+    Reflection,
     BatteryDisplay,
     System,
+    RefreshRate,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 136 + cfg!(feature = "nds") as usize] = [
+    pub const ALL: [QuickRow; 155 + cfg!(feature = "nds") as usize] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -264,6 +283,20 @@ impl QuickRow {
         QuickRow::GbcBlending,
         QuickRow::GbBlending,
         QuickRow::Blending,
+        QuickRow::Cheats,
+        QuickRow::CheatList,
+        QuickRow::Achievements,
+        QuickRow::AchievementList,
+        QuickRow::Apex,
+        QuickRow::PlayApex,
+        QuickRow::ApexPerf,
+        QuickRow::ApexHud,
+        QuickRow::ApexSpeakerEq,
+        QuickRow::ApexVolumeBoost,
+        QuickRow::ApexLed,
+        QuickRow::ApexLanguage,
+        QuickRow::GbModel,
+        QuickRow::Model,
         QuickRow::Guide,
         QuickRow::ScGuide,
         QuickRow::ScMenu,
@@ -287,15 +320,20 @@ impl QuickRow {
         QuickRow::GbOverlay,
         QuickRow::GbcOverlay,
         QuickRow::Overlay,
+        QuickRow::GbaReflection,
+        QuickRow::GbReflection,
+        QuickRow::GbcReflection,
+        QuickRow::Reflection,
         QuickRow::BatteryDisplay,
         QuickRow::System,
+        QuickRow::RefreshRate,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
         QuickRow::General,
+        QuickRow::Screen,
         QuickRow::Game,
         QuickRow::Controls,
-        QuickRow::Screen,
         QuickRow::Network,
         QuickRow::System,
     ];
@@ -311,7 +349,8 @@ impl QuickRow {
         QuickRow::KidShelf,
     ];
 
-    pub const SYSTEM: [QuickRow; 7] = [
+    pub const SYSTEM: [QuickRow; 8] = [
+        QuickRow::Apex,
         QuickRow::Wifi,
         QuickRow::DateTime,
         QuickRow::Nickname,
@@ -417,39 +456,44 @@ impl QuickRow {
         QuickRow::ScreenGb,
     ];
 
-    pub const SCREEN_GENERAL: [QuickRow; 4] = [
+    pub const SCREEN_GENERAL: [QuickRow; 5] = [
         QuickRow::Brightness,
         QuickRow::BlueLight,
         QuickRow::Saturation,
         QuickRow::Contrast,
+        QuickRow::RefreshRate,
     ];
 
-    pub const SCREEN_GBA: [QuickRow; 6] = [
+    pub const SCREEN_GBA: [QuickRow; 7] = [
         QuickRow::GbaShader,
         QuickRow::GbaOverlay,
         QuickRow::GbaColourCorrection,
         QuickRow::GbaBlending,
         QuickRow::GbaBezel,
+        QuickRow::GbaReflection,
         QuickRow::GbaScale,
     ];
 
-    pub const SCREEN_GBC: [QuickRow; 7] = [
+    pub const SCREEN_GBC: [QuickRow; 8] = [
         QuickRow::GbcShader,
         QuickRow::GbcOverlay,
         QuickRow::GbcColourCorrection,
         QuickRow::GbcBlending,
         QuickRow::GbcBezel,
+        QuickRow::GbcReflection,
         QuickRow::GbcScale,
         QuickRow::GbcStretch,
     ];
 
-    pub const SCREEN_GB: [QuickRow; 8] = [
+    pub const SCREEN_GB: [QuickRow; 10] = [
         QuickRow::GbShader,
+        QuickRow::GbModel,
         QuickRow::GbOverlay,
         QuickRow::GbColourCorrection,
         QuickRow::GbBlending,
         QuickRow::GbPalette,
         QuickRow::GbBezel,
+        QuickRow::GbReflection,
         QuickRow::GbScale,
         QuickRow::GbStretch,
     ];
@@ -464,28 +508,44 @@ impl QuickRow {
         QuickRow::ResumePowerOn,
     ];
 
-    pub const PLAY: [QuickRow; 9] = [
+    pub const PLAY: [QuickRow; 11] = [
         QuickRow::Resume,
         QuickRow::UndoSave,
         QuickRow::UndoLoad,
         QuickRow::UndoReset,
         QuickRow::States,
         QuickRow::Screenshots,
+        QuickRow::Cheats,
+        QuickRow::Achievements,
         QuickRow::Guide,
         QuickRow::Settings,
         QuickRow::ExitGame,
     ];
 
-    pub const SETTINGS: [QuickRow; 3] = [
+    pub const CHEAT_LIST: [QuickRow; 1] = [QuickRow::CheatList];
+    pub const ACHIEVEMENT_LIST: [QuickRow; 1] = [QuickRow::AchievementList];
+    pub const APEX: [QuickRow; 6] = [
+        QuickRow::ApexPerf,
+        QuickRow::ApexHud,
+        QuickRow::ApexSpeakerEq,
+        QuickRow::ApexVolumeBoost,
+        QuickRow::ApexLed,
+        QuickRow::ApexLanguage,
+    ];
+
+    pub const SETTINGS: [QuickRow; 4] = [
         QuickRow::PlayScreen,
         QuickRow::PlayGameplay,
         QuickRow::PlayControls,
+        QuickRow::PlayApex,
     ];
 
-    pub const PLAY_SCREEN: [QuickRow; 12] = [
+    pub const PLAY_SCREEN: [QuickRow; 14] = [
         QuickRow::Shader,
+        QuickRow::Model,
         QuickRow::Overlay,
         QuickRow::Bezel,
+        QuickRow::Reflection,
         QuickRow::Scale,
         QuickRow::Stretch,
         QuickRow::Palette,
@@ -510,7 +570,8 @@ impl QuickRow {
             QuickRow::Brightness
             | QuickRow::BlueLight
             | QuickRow::Saturation
-            | QuickRow::Contrast => &QuickRow::SCREEN_GENERAL,
+            | QuickRow::Contrast
+            | QuickRow::RefreshRate => &QuickRow::SCREEN_GENERAL,
             QuickRow::PlayBrightness
             | QuickRow::PlayBlueLight
             | QuickRow::PlaySaturation
@@ -520,20 +581,24 @@ impl QuickRow {
             | QuickRow::GbaColourCorrection
             | QuickRow::GbaBlending
             | QuickRow::GbaBezel
+            | QuickRow::GbaReflection
             | QuickRow::GbaScale => &QuickRow::SCREEN_GBA,
             QuickRow::GbcShader
             | QuickRow::GbcOverlay
             | QuickRow::GbcColourCorrection
             | QuickRow::GbcBlending
             | QuickRow::GbcBezel
+            | QuickRow::GbcReflection
             | QuickRow::GbcScale
             | QuickRow::GbcStretch => &QuickRow::SCREEN_GBC,
             QuickRow::GbShader
+            | QuickRow::GbModel
             | QuickRow::GbOverlay
             | QuickRow::GbColourCorrection
             | QuickRow::GbBlending
             | QuickRow::GbPalette
             | QuickRow::GbBezel
+            | QuickRow::GbReflection
             | QuickRow::GbScale
             | QuickRow::GbStretch => &QuickRow::SCREEN_GB,
             QuickRow::FastForward
@@ -551,7 +616,8 @@ impl QuickRow {
             | QuickRow::ShowTitles
             | QuickRow::KidMode
             | QuickRow::KidShelf => &QuickRow::GENERAL,
-            QuickRow::Wifi
+            QuickRow::Apex
+            | QuickRow::Wifi
             | QuickRow::DateTime
             | QuickRow::LidOff
             | QuickRow::BatteryDisplay
@@ -580,21 +646,34 @@ impl QuickRow {
             | QuickRow::UndoReset
             | QuickRow::States
             | QuickRow::Screenshots
+            | QuickRow::Cheats
+            | QuickRow::Achievements
             | QuickRow::Guide
             | QuickRow::Settings
             | QuickRow::ExitGame => &QuickRow::PLAY,
-            QuickRow::PlayScreen | QuickRow::PlayGameplay | QuickRow::PlayControls => {
-                &QuickRow::SETTINGS
-            }
+            QuickRow::CheatList => &QuickRow::CHEAT_LIST,
+            QuickRow::AchievementList => &QuickRow::ACHIEVEMENT_LIST,
+            QuickRow::ApexPerf
+            | QuickRow::ApexHud
+            | QuickRow::ApexSpeakerEq
+            | QuickRow::ApexVolumeBoost
+            | QuickRow::ApexLed
+            | QuickRow::ApexLanguage => &QuickRow::APEX,
+            QuickRow::PlayScreen
+            | QuickRow::PlayGameplay
+            | QuickRow::PlayControls
+            | QuickRow::PlayApex => &QuickRow::SETTINGS,
             r if r.game_button().is_some() => &QuickRow::CONTROLS,
             r if r.shortcut().is_some() => &QuickRow::SHORTCUTS,
             QuickRow::CollPrev | QuickRow::CollNext => &QuickRow::COLLECTION_KEYS,
             r if r.carousel_action().is_some() => &QuickRow::SHELF_KEYS,
             QuickRow::Shader
+            | QuickRow::Model
             | QuickRow::ColourCorrection
             | QuickRow::Palette
             | QuickRow::Bezel
             | QuickRow::Overlay
+            | QuickRow::Reflection
             | QuickRow::Scale
             | QuickRow::Stretch
             | QuickRow::Blending => &QuickRow::PLAY_SCREEN,
@@ -615,12 +694,15 @@ impl QuickRow {
             QuickRow::GameUp => Some(QuickRow::ControlsInGame),
             QuickRow::ScMenu => Some(QuickRow::Shortcuts),
             QuickRow::Theme => Some(QuickRow::General),
-            QuickRow::Wifi => Some(QuickRow::System),
+            QuickRow::Apex => Some(QuickRow::System),
+            QuickRow::WifiPower => Some(QuickRow::Wifi),
             QuickRow::Server => Some(QuickRow::Network),
             QuickRow::RommProtocol => Some(QuickRow::Romm),
-            QuickRow::WifiPower => Some(QuickRow::Wifi),
             QuickRow::ControlsShelf => Some(QuickRow::Controls),
             QuickRow::ShelfPrev => Some(QuickRow::ControlsShelf),
+            QuickRow::CheatList => Some(QuickRow::Cheats),
+            QuickRow::AchievementList => Some(QuickRow::Achievements),
+            QuickRow::ApexPerf => Some(QuickRow::Apex),
             QuickRow::CollPrev => Some(QuickRow::ControlsCollections),
             QuickRow::ControlsCollections => Some(QuickRow::Controls),
             _ => None,
@@ -631,6 +713,7 @@ impl QuickRow {
         match self.parent() {
             Some(QuickRow::Game) => Some(QuickRow::PlayGameplay),
             Some(QuickRow::ControlsInGame) => Some(QuickRow::PlayControls),
+            Some(QuickRow::Apex) => Some(QuickRow::PlayApex),
             parent => parent,
         }
     }
@@ -655,6 +738,7 @@ impl QuickRow {
             QuickRow::PlayScreen => Some(QuickRow::PLAY_SCREEN[0]),
             QuickRow::PlayGameplay => Some(QuickRow::GAME[0]),
             QuickRow::PlayControls => Some(QuickRow::CONTROLS[0]),
+            QuickRow::PlayApex | QuickRow::Apex => Some(QuickRow::APEX[0]),
             QuickRow::Shortcuts => Some(QuickRow::SHORTCUTS[0]),
             QuickRow::General => Some(QuickRow::GENERAL[0]),
             QuickRow::System => Some(QuickRow::SYSTEM[0]),
@@ -700,6 +784,7 @@ impl QuickRow {
             QuickRow::BlueLight | QuickRow::PlayBlueLight => "Blue Light",
             QuickRow::Saturation | QuickRow::PlaySaturation => "Saturation",
             QuickRow::Contrast | QuickRow::PlayContrast => "Contrast",
+            QuickRow::RefreshRate => "Refresh Rate",
             QuickRow::DateTime => "Date & Time",
             QuickRow::About => "About",
             QuickRow::GbaShader => "Shader",
@@ -713,6 +798,7 @@ impl QuickRow {
             QuickRow::ResumePowerOn => "Resume on Power On",
             QuickRow::Rewind => "Rewind",
             QuickRow::GbPalette => "Palette",
+            QuickRow::GbModel | QuickRow::Model => "Model",
             QuickRow::Theme => "Theme",
             QuickRow::Wallpaper => "Wallpaper",
             QuickRow::Recents => "Recents",
@@ -815,11 +901,28 @@ impl QuickRow {
             | QuickRow::Blending => "Frame Blending",
             QuickRow::GbaBezel => "Bezel",
             QuickRow::Bezel => "Bezel",
+            QuickRow::Cheats | QuickRow::CheatList => "Cheats",
+            QuickRow::Achievements | QuickRow::AchievementList => "Achievements",
+            QuickRow::Apex | QuickRow::PlayApex => "Apex",
+            QuickRow::ApexPerf => "Performance",
+            QuickRow::ApexHud => "Show FPS",
+            QuickRow::ApexSpeakerEq => "Speaker Audio",
+            QuickRow::ApexVolumeBoost => "Volume Boost",
+            QuickRow::ApexLed => "LED",
+            QuickRow::ApexLanguage => "Language",
             QuickRow::GbaOverlay
             | QuickRow::GbOverlay
             | QuickRow::GbcOverlay
             | QuickRow::Overlay => "Overlay",
+            QuickRow::GbaReflection
+            | QuickRow::GbReflection
+            | QuickRow::GbcReflection
+            | QuickRow::Reflection => "Reflection",
         }
+    }
+
+    pub fn read_only(self) -> bool {
+        self == QuickRow::AchievementList
     }
 
     pub fn opens(self) -> bool {
@@ -840,6 +943,10 @@ impl QuickRow {
                 | QuickRow::UndoReset
                 | QuickRow::States
                 | QuickRow::Screenshots
+                | QuickRow::Cheats
+                | QuickRow::Achievements
+                | QuickRow::Apex
+                | QuickRow::PlayApex
                 | QuickRow::Guide
                 | QuickRow::Settings
                 | QuickRow::ExitGame
@@ -958,6 +1065,9 @@ pub enum QuickValue {
     Dot,
     Simpletex,
     Shimmerless,
+    Authentic,
+    GameBoy,
+    Pocket,
     Dark,
     Light,
     Show,
@@ -1003,10 +1113,22 @@ pub enum QuickValue {
     Both,
     Icon,
     Percentage,
+    Hz60,
+    Hz120,
+    Balanced,
+    Max,
+    Clarity,
+    Warm,
+    Flat,
+    Normal,
+    Boost3db,
+    Boost6db,
+    English,
+    Spanish,
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 57] = [
+    pub const ALL: [QuickValue; 72] = [
         QuickValue::Speed1_5,
         QuickValue::Speed2,
         QuickValue::Speed3,
@@ -1019,6 +1141,9 @@ impl QuickValue {
         QuickValue::Dot,
         QuickValue::Simpletex,
         QuickValue::Shimmerless,
+        QuickValue::Authentic,
+        QuickValue::GameBoy,
+        QuickValue::Pocket,
         QuickValue::Dark,
         QuickValue::Light,
         QuickValue::Show,
@@ -1064,6 +1189,18 @@ impl QuickValue {
         QuickValue::Both,
         QuickValue::Icon,
         QuickValue::Percentage,
+        QuickValue::Hz60,
+        QuickValue::Hz120,
+        QuickValue::Balanced,
+        QuickValue::Max,
+        QuickValue::Clarity,
+        QuickValue::Warm,
+        QuickValue::Flat,
+        QuickValue::Normal,
+        QuickValue::Boost3db,
+        QuickValue::Boost6db,
+        QuickValue::English,
+        QuickValue::Spanish,
     ];
 
     pub const LEVELS: [QuickValue; 16] = [
@@ -1112,6 +1249,9 @@ impl QuickValue {
             QuickValue::Dot => "Dot",
             QuickValue::Simpletex => "Simpletex",
             QuickValue::Shimmerless => "Shimmerless",
+            QuickValue::Authentic => "Authentic",
+            QuickValue::GameBoy => "Game Boy",
+            QuickValue::Pocket => "Pocket",
             QuickValue::Dark => "Dark",
             QuickValue::Light => "Light",
             QuickValue::Show => "Show",
@@ -1157,6 +1297,18 @@ impl QuickValue {
             QuickValue::Ghosting => "Ghosting",
             QuickValue::Https => "HTTPS",
             QuickValue::Http => "HTTP",
+            QuickValue::Hz60 => "60 Hz",
+            QuickValue::Hz120 => "120 Hz",
+            QuickValue::Balanced => "Balanced",
+            QuickValue::Max => "Max",
+            QuickValue::Clarity => "Clarity",
+            QuickValue::Warm => "Warm",
+            QuickValue::Flat => "Flat",
+            QuickValue::Normal => "Normal",
+            QuickValue::Boost3db => "+3 dB",
+            QuickValue::Boost6db => "+6 dB",
+            QuickValue::English => "English",
+            QuickValue::Spanish => "Español",
         }
     }
 
@@ -1222,6 +1374,13 @@ const WARNING_GAP: u32 = 10;
 
 pub fn quick_label_face(row: QuickRow, lit: bool) -> UndoFace {
     quick_text_face(row.label(), if lit { MENU_INK } else { DIM_INK })
+}
+
+pub fn quick_label_face_lang(row: QuickRow, lit: bool, lang: slot_store::Language) -> UndoFace {
+    quick_text_face(
+        crate::i18n::tr(lang, row.label()),
+        if lit { MENU_INK } else { DIM_INK },
+    )
 }
 
 fn cap_centre(label: &fontdue::Font, h: u32) -> f32 {
@@ -1318,7 +1477,7 @@ pub(crate) fn quick_text_face(label: &str, colour: [u8; 3]) -> UndoFace {
             h: 0,
         };
     };
-    let layout = text::fit(font, label, OUT_W as f32, 1, MENU_PX, MENU_PX);
+    let layout = text::fit(font, label, 380.0, 1, MENU_PX, 22.0);
     let set = layout
         .lines
         .iter()
@@ -1331,21 +1490,26 @@ pub(crate) fn quick_text_face(label: &str, colour: [u8; 3]) -> UndoFace {
 }
 
 pub fn quick_legend_faces(ink: [u8; 3]) -> [UndoFace; 8] {
+    quick_legend_faces_lang(ink, slot_store::Language::English)
+}
+
+pub fn quick_legend_faces_lang(ink: [u8; 3], lang: slot_store::Language) -> [UndoFace; 8] {
     let hint = Some(ink);
+    let t = |s: &'static str| crate::i18n::tr(lang, s);
     [
-        with_hint(button_face(ButtonLegend::B), "Back", hint, true),
+        with_hint(button_face(ButtonLegend::B), t("Back"), hint, true),
         with_hint(
             button_pair(ButtonLegend::Left, ButtonLegend::Right),
-            "Change",
+            t("Change"),
             hint,
             false,
         ),
-        with_hint(button_face(ButtonLegend::A), "Open", hint, false),
-        with_hint(button_face(ButtonLegend::B), "Resume", hint, true),
-        with_hint(button_face(ButtonLegend::X), "Restart", hint, false),
-        with_hint(button_face(ButtonLegend::A), "Set", hint, false),
-        with_hint(button_face(ButtonLegend::X), "Clear", hint, false),
-        with_hint(button_face(ButtonLegend::Y), "Reset All", hint, true),
+        with_hint(button_face(ButtonLegend::A), t("Open"), hint, false),
+        with_hint(button_face(ButtonLegend::B), t("Resume"), hint, true),
+        with_hint(button_face(ButtonLegend::X), t("Restart"), hint, false),
+        with_hint(button_face(ButtonLegend::A), t("Set"), hint, false),
+        with_hint(button_face(ButtonLegend::X), t("Clear"), hint, false),
+        with_hint(button_face(ButtonLegend::Y), t("Reset All"), hint, true),
     ]
 }
 
@@ -1751,6 +1915,7 @@ impl QuickMenu<'_> {
             .row
             .page()
             .iter()
+            .filter(|r| !self.hidden.contains(r))
             .filter_map(|r| faces.labels.get(r.index()))
             .map(|l| l[1].1)
             .max()
@@ -1761,18 +1926,13 @@ impl QuickMenu<'_> {
             let y = quick_row_top_at(self.canvas, row, self.row, self.hidden) + TYPE_DROP;
             let lit = row == self.row;
             let mut label_end = QUICK_LABEL_X;
-            if let Some(&(tex, w, h)) = faces.labels.get(row.index()).map(|l| &l[lit as usize]) {
+            if let Some(&label) = faces.labels.get(row.index()).map(|l| &l[lit as usize]) {
                 let x = match row.centred() {
                     true => self.canvas.centred(main_w as f32),
                     false => QUICK_LABEL_X - pad,
                 };
-                label_end = x + w as f32 - pad;
-                push(out, tex, x, y, w, h);
-                if lit {
-                    let (tex, pw, ph) = faces.pointer;
-                    let px = x + pad - POINTER_GAP - pw as f32;
-                    push(out, tex, px, y - POINTER_BLEED as f32, pw, ph);
-                }
+                label_end = x + label.1 as f32 - pad;
+                push_label(out, faces, label, x, y, lit);
             }
             let value = match row {
                 QuickRow::DateTime => self.clock.map(|c| c[lit as usize]),
@@ -1840,6 +2000,190 @@ impl QuickMenu<'_> {
         if let Some((tex, w, h)) = self.description {
             let y = self.canvas.h - MOUTH_H - h as f32 - DESCRIPTION_GAP;
             push(out, tex, self.canvas.centred(w as f32), y, w, h);
+        }
+    }
+}
+
+/// A row's label, with the pointer before it when it is the selected row.
+fn push_label(
+    out: &mut Vec<Draw>,
+    faces: &QuickMenuFaces,
+    (tex, w, h): (TexId, u32, u32),
+    x: f32,
+    y: f32,
+    lit: bool,
+) {
+    push(out, tex, x, y, w, h);
+    if lit {
+        let (tex, pw, ph) = faces.pointer;
+        let px = x + MENU_PAD as f32 - POINTER_GAP - pw as f32;
+        push(out, tex, px, y - POINTER_BLEED as f32, pw, ph);
+    }
+}
+
+fn push_scroll(out: &mut Vec<Draw>, canvas: Canvas, bar: QuickScroll) {
+    let x = canvas.w - SCROLL_INSET - SCROLL_W;
+    let ink = DIM_INK.map(|c| f32::from(c) / 255.0);
+    out.push(Draw::Rect {
+        x,
+        y: bar.y,
+        w: SCROLL_W,
+        h: bar.h,
+        colour: [ink[0], ink[1], ink[2], 0.3],
+    });
+    let lit = crate::hud::HUD_INK.map(|c| f32::from(c) / 255.0);
+    out.push(Draw::Rect {
+        x,
+        y: bar.thumb_y,
+        w: SCROLL_W,
+        h: bar.thumb_h,
+        colour: [lit[0], lit[1], lit[2], 1.0],
+    });
+}
+
+/// Usable width on the 720 px screen leaving room for the pointer on the left and On/Off on the right.
+const CHEAT_NAME_W: f32 = 500.0;
+const CHEAT_NAME_PX: f32 = 24.0;
+const CHEAT_NAME_MIN_PX: f32 = 18.0;
+
+/// Uniform, clean single-line text face for scrollable lists (Cheats, Achievements).
+pub fn list_line_face(name: &str, lit: bool, max_w: f32) -> UndoFace {
+    let colour = if lit { MENU_INK } else { DIM_INK };
+    let Some(font) = text::label_font() else {
+        return quick_text_face(name, colour);
+    };
+    let layout = text::fit(font, name, max_w, 1, CHEAT_NAME_PX, CHEAT_NAME_MIN_PX);
+    let mut line = layout.lines.first().cloned().unwrap_or_default();
+    let whole = name
+        .to_uppercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line != whole {
+        let fits = |l: &str| text::line_width(font, l, layout.px, layout.tracking) <= max_w;
+        while !line.is_empty() && !fits(&format!("{line}…")) {
+            line.pop();
+        }
+        line = format!("{}…", line.trim_end());
+    }
+    let layout = text::Layout {
+        lines: vec![line],
+        ..layout
+    };
+    let ink = text::line_width(font, &layout.lines[0], layout.px, layout.tracking);
+    let w = ink.ceil() as u32 + 2 * MENU_PAD;
+    let mut rgba = vec![0u8; (w * MENU_H * 4) as usize];
+    text::draw_centred(&mut rgba, w, MENU_H, &layout, colour);
+    UndoFace { rgba, w, h: MENU_H }
+}
+
+/// A cheat's name in clean uniform type, shrinking slightly when long and ending in an ellipsis
+/// only when even that does not fit.
+pub fn cheat_name_face(name: &str, lit: bool) -> UndoFace {
+    let colour = if lit { MENU_INK } else { DIM_INK };
+    let Some(font) = text::label_font() else {
+        return quick_text_face(name, colour);
+    };
+    let layout = text::fit(
+        font,
+        name,
+        CHEAT_NAME_W,
+        1,
+        CHEAT_NAME_PX,
+        CHEAT_NAME_MIN_PX,
+    );
+    let mut line = layout.lines.first().cloned().unwrap_or_default();
+    let whole = name
+        .to_uppercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line != whole {
+        let fits = |l: &str| text::line_width(font, l, layout.px, layout.tracking) <= CHEAT_NAME_W;
+        while !line.is_empty() && !fits(&format!("{line}…")) {
+            line.pop();
+        }
+        line = format!("{}…", line.trim_end());
+    }
+    let layout = text::Layout {
+        lines: vec![line],
+        ..layout
+    };
+    let ink = text::line_width(font, &layout.lines[0], layout.px, layout.tracking);
+    let w = ink.ceil() as u32 + 2 * MENU_PAD;
+    let mut rgba = vec![0u8; (w * MENU_H * 4) as usize];
+    text::draw_centred(&mut rgba, w, MENU_H, &layout, colour);
+    UndoFace { rgba, w, h: MENU_H }
+}
+
+/// The Cheats / Achievements / Apex page over the game: laid out, lit and scrolled like the
+/// settings pages. When `values` is non-empty, draws crisp two-column rows (label left, value right).
+pub struct CheatPage<'a> {
+    pub selected: usize,
+    pub on: &'a [bool],
+    /// Each row's left label, dim and lit.
+    pub names: &'a [[(TexId, u32, u32); 2]],
+    /// Optional right-aligned value faces (two-column rows such as Achievements).
+    pub values: &'a [Option<FacePair>],
+    pub faces: Option<&'a QuickMenuFaces>,
+    pub footer_top: f32,
+    pub canvas: Canvas,
+}
+
+impl CheatPage<'_> {
+    pub fn draw(&self, out: &mut Vec<Draw>) {
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: self.canvas.w,
+            h: self.footer_top,
+            colour: [0.0, 0.0, 0.0, GROUND_SCRIM],
+        });
+        let Some(faces) = self.faces else {
+            return;
+        };
+        let count = if self.on.is_empty() {
+            self.names.len()
+        } else {
+            self.names.len().min(self.on.len())
+        };
+        let (start, len) = window(self.selected, count, QUICK_VISIBLE);
+        let top = (LEGEND_Y - QUICK_PITCH * len as f32) / 2.0;
+        let right = self.canvas.w - QUICK_EDGE;
+        let pad = MENU_PAD as f32;
+        for i in start..start + len {
+            let y = top + QUICK_PITCH * (i - start) as f32 + TYPE_DROP;
+            let lit = i == self.selected;
+            let label = self.names[i][lit as usize];
+            let label_x = QUICK_LABEL_X - pad;
+            let label_end = label_x + label.1 as f32 - pad;
+            push_label(out, faces, label, label_x, y, lit);
+            let value_face = if let Some(Some(pair)) = self.values.get(i) {
+                Some(pair[lit as usize])
+            } else if let Some(&flag) = self.on.get(i) {
+                let value = QuickValue::flag(flag);
+                faces.values.get(value.index()).map(|v| v[lit as usize])
+            } else {
+                None
+            };
+            if let Some((tex, w, h)) = value_face {
+                if w > 0 && h > 0 {
+                    let room = (right - label_end - QUICK_VALUE_GAP).max(40.0);
+                    let s = (room / (w as f32 - 2.0 * pad).max(1.0)).clamp(VALUE_MIN_SCALE, 1.0);
+                    let (sw, sh) = (w as f32 * s, h as f32 * s);
+                    out.push(Draw::Tex {
+                        x: (right - (w as f32 - pad) * s).round(),
+                        y: (y + (h as f32 - sh) / 2.0).round(),
+                        w: sw,
+                        h: sh,
+                        tex,
+                        alpha: 1.0,
+                    });
+                }
+            }
+        }
+        if let Some(bar) = scroll_bar(top, len, count, self.selected) {
+            push_scroll(out, self.canvas, bar);
         }
     }
 }
@@ -1939,9 +2283,7 @@ pub fn quick_window(canvas: Canvas, selected: QuickRow, hidden: &[QuickRow]) -> 
     if !scrolls(selected.page()) || count <= fits {
         return (0, count);
     }
-    let at = selected.position(hidden);
-    let start = at.saturating_sub(fits / 2).min(count - fits);
-    (start, fits)
+    window(selected.position(hidden), count, fits)
 }
 
 pub fn quick_scroll(
@@ -1955,15 +2297,7 @@ pub fn quick_scroll(
         return None;
     }
     let y = quick_row_top_at(canvas, shown[start], selected, hidden);
-    let h = QUICK_PITCH * len as f32;
-    let thumb_h = h / shown.len() as f32;
-    let along = selected.position(hidden) as f32 / (shown.len() - 1) as f32;
-    Some(QuickScroll {
-        y,
-        h,
-        thumb_y: y + (h - thumb_h) * along,
-        thumb_h,
-    })
+    scroll_bar(y, len, shown.len(), selected.position(hidden))
 }
 
 pub fn quick_row_top_at(
@@ -1998,4 +2332,80 @@ fn push(out: &mut Vec<Draw>, tex: TexId, x: f32, y: f32, w: u32, h: u32) {
         tex,
         alpha: 1.0,
     });
+}
+
+fn window(at: usize, count: usize, fits: usize) -> (usize, usize) {
+    if count <= fits {
+        return (0, count);
+    }
+    (at.saturating_sub(fits / 2).min(count - fits), fits)
+}
+
+fn scroll_bar(y: f32, len: usize, count: usize, at: usize) -> Option<QuickScroll> {
+    if len >= count {
+        return None;
+    }
+    let h = QUICK_PITCH * len as f32;
+    let thumb_h = h / count as f32;
+    let along = at as f32 / (count - 1) as f32;
+    Some(QuickScroll {
+        y,
+        h,
+        thumb_y: y + (h - thumb_h) * along,
+        thumb_h,
+    })
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use slot_store::Language;
+
+    #[test]
+    fn all_quick_rows_and_values_fit_in_english_and_spanish() {
+        let max_single = OUT_W as f32 - QUICK_LABEL_X - QUICK_EDGE + (2 * MENU_PAD) as f32;
+        for lang in [Language::English, Language::Spanish] {
+            for row in QuickRow::ALL {
+                let f = quick_label_face_lang(row, true, lang);
+                assert!(
+                    f.w > 0 && f.h == MENU_H,
+                    "empty label face for {row:?} ({lang:?})"
+                );
+                assert!(
+                    (f.w as f32) <= max_single,
+                    "label overflow for {row:?} ({lang:?}): w={} > {max_single}",
+                    f.w
+                );
+            }
+            for val in QuickValue::ALL {
+                let word = crate::i18n::tr(lang, val.text());
+                let f = quick_value_face(word, true);
+                assert!(
+                    f.w > 0 && f.h == MENU_H,
+                    "empty value face for {val:?} ({lang:?})"
+                );
+                assert!(
+                    (f.w as f32) <= max_single,
+                    "value overflow for {val:?} ({lang:?}): w={} > {max_single}",
+                    f.w
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unified_apex_menu_is_reachable_from_shelf_and_in_game() {
+        assert!(QuickRow::SYSTEM.contains(&QuickRow::Apex));
+        assert!(QuickRow::SETTINGS.contains(&QuickRow::PlayApex));
+        assert!(!QuickRow::PLAY.contains(&QuickRow::Apex));
+        assert_eq!(QuickRow::Apex.child(), Some(QuickRow::ApexPerf));
+        assert_eq!(QuickRow::PlayApex.child(), Some(QuickRow::ApexPerf));
+        assert_eq!(QuickRow::ApexPerf.parent(), Some(QuickRow::Apex));
+        assert_eq!(
+            QuickRow::ApexPerf.parent_in_game(),
+            Some(QuickRow::PlayApex)
+        );
+        assert_eq!(QuickRow::Apex.parent(), Some(QuickRow::System));
+        assert_eq!(QuickRow::APEX.len(), 6);
+    }
 }

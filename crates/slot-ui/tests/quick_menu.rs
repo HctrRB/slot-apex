@@ -82,7 +82,7 @@ fn the_fast_forward_row_offers_off_a_slow_speed_and_the_four_ceilings() {
 fn the_rows_run_in_the_order_the_user_chose() {
     assert_eq!(
         QuickRow::MAIN.map(QuickRow::label),
-        ["Shelf", "Gameplay", "Controls", "Screen", "Tools", "System"]
+        ["Shelf", "Screen", "Gameplay", "Controls", "Tools", "System"]
     );
     assert_eq!(
         QuickRow::GENERAL.map(QuickRow::label),
@@ -100,6 +100,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     assert_eq!(
         QuickRow::SYSTEM.map(QuickRow::label),
         [
+            "Apex",
             "Wi-Fi",
             "Date & Time",
             "Nickname",
@@ -127,8 +128,16 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::SCREEN_GENERAL.map(QuickRow::label),
-        ["Brightness", "Blue Light", "Saturation", "Contrast"]
+        [
+            "Brightness",
+            "Blue Light",
+            "Saturation",
+            "Contrast",
+            "Refresh Rate"
+        ]
     );
+    assert!(!QuickRow::RefreshRate.read_only());
+    assert!(!QuickRow::Contrast.read_only());
     assert_eq!(
         QuickRow::SCREEN_GBA.map(QuickRow::label),
         [
@@ -137,6 +146,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "Color Correction",
             "Frame Blending",
             "Bezel",
+            "Reflection",
             "Scale"
         ]
     );
@@ -148,6 +158,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "Color Correction",
             "Frame Blending",
             "Bezel",
+            "Reflection",
             "Scale",
             "Stretch"
         ]
@@ -156,11 +167,13 @@ fn the_rows_run_in_the_order_the_user_chose() {
         QuickRow::SCREEN_GB.map(QuickRow::label),
         [
             "Shader",
+            "Model",
             "Overlay",
             "Color Correction",
             "Frame Blending",
             "Palette",
             "Bezel",
+            "Reflection",
             "Scale",
             "Stretch"
         ]
@@ -209,6 +222,10 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::ScreenGeneral,
             QuickRow::UndoSave,
             QuickRow::UndoLoad,
+            QuickRow::Cheats,
+            QuickRow::Achievements,
+            QuickRow::Apex,
+            QuickRow::PlayApex,
             QuickRow::Guide,
             QuickRow::Network,
             QuickRow::Wifi,
@@ -239,6 +256,9 @@ fn the_rows_run_in_the_order_the_user_chose() {
         &QuickRow::SCREEN_GBA[..],
         &QuickRow::SCREEN_GBC[..],
         &QuickRow::SCREEN_GB[..],
+        &QuickRow::CHEAT_LIST[..],
+        &QuickRow::ACHIEVEMENT_LIST[..],
+        &QuickRow::APEX[..],
     ] {
         for &row in page {
             assert_eq!(row.page(), page, "{row:?}");
@@ -279,6 +299,9 @@ fn the_values_read_as_the_menu_prints_them() {
             "Dot",
             "Simpletex",
             "Shimmerless",
+            "Authentic",
+            "Game Boy",
+            "Pocket",
             "Dark",
             "Light",
             "Show",
@@ -324,6 +347,18 @@ fn the_values_read_as_the_menu_prints_them() {
             "Both",
             "Icon",
             "Percentage",
+            "60 Hz",
+            "120 Hz",
+            "Balanced",
+            "Max",
+            "Clarity",
+            "Warm",
+            "Flat",
+            "Normal",
+            "+3 dB",
+            "+6 dB",
+            "English",
+            "Español",
         ]
     );
     assert_eq!(QuickValue::flag(true), QuickValue::On);
@@ -408,6 +443,8 @@ fn the_in_game_pages_hold_their_rows_in_order() {
             QuickRow::UndoReset,
             QuickRow::States,
             QuickRow::Screenshots,
+            QuickRow::Cheats,
+            QuickRow::Achievements,
             QuickRow::Guide,
             QuickRow::Settings,
             QuickRow::ExitGame
@@ -415,7 +452,7 @@ fn the_in_game_pages_hold_their_rows_in_order() {
     );
     assert_eq!(
         QuickRow::SETTINGS.map(QuickRow::label),
-        ["Screen", "Gameplay", "Controls"]
+        ["Screen", "Gameplay", "Controls", "Apex"]
     );
     assert_eq!(
         QuickRow::CONTROLS.map(QuickRow::label),
@@ -428,8 +465,10 @@ fn the_in_game_pages_hold_their_rows_in_order() {
         QuickRow::PLAY_SCREEN,
         [
             QuickRow::Shader,
+            QuickRow::Model,
             QuickRow::Overlay,
             QuickRow::Bezel,
+            QuickRow::Reflection,
             QuickRow::Scale,
             QuickRow::Stretch,
             QuickRow::Palette,
@@ -481,6 +520,7 @@ fn in_game_rows_read_as_the_menu_shows_them() {
         (QuickRow::PlayGameplay, "Gameplay"),
         (QuickRow::Shader, "Shader"),
         (QuickRow::ColourCorrection, "Color Correction"),
+        (QuickRow::Blending, "Frame Blending"),
         (QuickRow::Palette, "Palette"),
         (QuickRow::PlayBrightness, "Brightness"),
         (QuickRow::PlayBlueLight, "Blue Light"),
@@ -502,7 +542,13 @@ fn in_game_rows_read_as_the_menu_shows_them() {
 
 #[test]
 fn a_hidden_palette_and_bezel_leave_nine_screen_rows() {
-    let hidden = [QuickRow::Palette, QuickRow::Bezel, QuickRow::Overlay];
+    let hidden = [
+        QuickRow::Palette,
+        QuickRow::Bezel,
+        QuickRow::Overlay,
+        QuickRow::Model,
+        QuickRow::Reflection,
+    ];
     assert_eq!(
         QuickRow::Shader.shown(&hidden),
         vec![
@@ -526,7 +572,7 @@ fn the_in_game_screen_panel_shows_three_rows_and_scrolls_the_rest() {
         slot_ui::quick_window(
             slot_ui::Canvas::FRAMED,
             QuickRow::Shader,
-            &[QuickRow::Overlay]
+            &[QuickRow::Overlay, QuickRow::Model, QuickRow::Reflection]
         ),
         (0, 3)
     );
@@ -534,7 +580,7 @@ fn the_in_game_screen_panel_shows_three_rows_and_scrolls_the_rest() {
         slot_ui::quick_window(
             slot_ui::Canvas::FRAMED,
             QuickRow::Bezel,
-            &[QuickRow::Overlay]
+            &[QuickRow::Overlay, QuickRow::Model, QuickRow::Reflection]
         ),
         (0, 3)
     );
@@ -542,7 +588,7 @@ fn the_in_game_screen_panel_shows_three_rows_and_scrolls_the_rest() {
         slot_ui::quick_window(
             slot_ui::Canvas::FRAMED,
             QuickRow::Scale,
-            &[QuickRow::Overlay]
+            &[QuickRow::Overlay, QuickRow::Model, QuickRow::Reflection]
         ),
         (1, 3)
     );
@@ -550,7 +596,7 @@ fn the_in_game_screen_panel_shows_three_rows_and_scrolls_the_rest() {
         slot_ui::quick_window(
             slot_ui::Canvas::FRAMED,
             QuickRow::Stretch,
-            &[QuickRow::Overlay]
+            &[QuickRow::Overlay, QuickRow::Model, QuickRow::Reflection]
         ),
         (2, 3)
     );
@@ -558,11 +604,17 @@ fn the_in_game_screen_panel_shows_three_rows_and_scrolls_the_rest() {
         slot_ui::quick_window(
             slot_ui::Canvas::FRAMED,
             QuickRow::PlayContrast,
-            &[QuickRow::Overlay]
+            &[QuickRow::Overlay, QuickRow::Model, QuickRow::Reflection]
         ),
         (8, 3)
     );
-    let hidden = [QuickRow::Palette, QuickRow::Bezel, QuickRow::Overlay];
+    let hidden = [
+        QuickRow::Palette,
+        QuickRow::Bezel,
+        QuickRow::Overlay,
+        QuickRow::Model,
+        QuickRow::Reflection,
+    ];
     assert_eq!(
         slot_ui::quick_window(slot_ui::Canvas::FRAMED, QuickRow::PlayContrast, &hidden),
         (6, 3)
@@ -574,7 +626,7 @@ fn a_scroll_bar_shows_only_on_a_page_with_rows_out_of_sight() {
     let top = slot_ui::quick_scroll(
         slot_ui::Canvas::FRAMED,
         QuickRow::Shader,
-        &[QuickRow::Overlay],
+        &[QuickRow::Overlay, QuickRow::Model, QuickRow::Reflection],
     )
     .expect("eleven rows in three");
     assert!(
@@ -588,7 +640,7 @@ fn a_scroll_bar_shows_only_on_a_page_with_rows_out_of_sight() {
     let end = slot_ui::quick_scroll(
         slot_ui::Canvas::FRAMED,
         QuickRow::PlayContrast,
-        &[QuickRow::Overlay],
+        &[QuickRow::Overlay, QuickRow::Model, QuickRow::Reflection],
     )
     .expect("eleven rows in three");
     assert!(
@@ -700,7 +752,7 @@ fn the_battery_display_sits_above_check_for_updates_on_the_system_page() {
 fn system_holds_wifi_the_clock_lid_power_off_updates_and_about() {
     assert_eq!(QuickRow::MAIN.last(), Some(&QuickRow::System));
     assert!(!QuickRow::MAIN.contains(&QuickRow::About));
-    assert_eq!(QuickRow::System.child(), Some(QuickRow::Wifi));
+    assert_eq!(QuickRow::System.child(), Some(QuickRow::Apex));
     for row in QuickRow::SYSTEM {
         assert_eq!(row.parent(), Some(QuickRow::System), "{row:?}");
         assert!(!QuickRow::GENERAL.contains(&row), "{row:?}");
@@ -776,6 +828,10 @@ fn server_sits_first_on_the_tools_page() {
 fn the_wifi_row_holds_its_place_when_the_tools_page_hides() {
     let all = slot_ui::quick_row_top(slot_ui::Canvas::FRAMED, QuickRow::WifiPower, &[]);
     let off: Vec<QuickRow> = QuickRow::NETWORK.to_vec();
+    assert_eq!(
+        slot_ui::quick_row_top(slot_ui::Canvas::FRAMED, QuickRow::WifiPower, &off),
+        all
+    );
     assert_eq!(
         slot_ui::quick_row_top(slot_ui::Canvas::FRAMED, QuickRow::WifiPower, &off),
         all

@@ -95,4 +95,23 @@ if led bogus 2>/dev/null; then
 	exit 1
 fi
 
+APEX="$TMP/apex.state"
+led_apex() {
+	AGS_PSY="$PSY" AGS_LED_STATE="$STATE" AGS_APEX_STATE="$APEX" sh "$SCRIPT" "$@"
+}
+printf 'led_mode=night\n' > "$APEX"
+gauge 80 Discharging
+led_apex once
+expect "0/0" "" "night mode turns off healthy green LED"
+gauge 50 Charging
+led_apex once
+expect "0/0" "" "night mode keeps green LED off while charging"
+gauge 10 Discharging
+led_apex once
+expect "0/1" "" "night mode still warns red on low battery"
+printf 'led_mode=normal\n' > "$APEX"
+gauge 80 Discharging
+led_apex once
+expect "1/0" "" "normal mode restores green LED"
+
 echo "led: all passed"

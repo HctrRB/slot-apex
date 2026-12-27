@@ -1,6 +1,6 @@
 use slot_gfx::{
     blue_light_gain, canvas_size, contrast_boost, dim_gain, game_layout, lcd3x_factors, lcd3x_mask,
-    saturation_boost, Compositor, Draw, FrameBlend, GameLayout, HeadlessSurface, Lcd, Overlay,
+    saturation_boost, Compositor, Draw, FrameBlend, GameLayout, HeadlessSurface, Overlay, Screen,
     ScreenEffect, Sizing, OUT_H, OUT_W, SRC_H, SRC_W,
 };
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -1586,12 +1586,277 @@ fn no_overlay_while_the_screen_powers_on() {
     assert_eq!(red, 0, "the overlay drew over a screen still powering on");
 }
 
-fn blended(blend: FrameBlend, lcd: Lcd, frames: &[[u8; 3]]) -> Option<Vec<u8>> {
+#[test]
+fn an_authentic_colour_screen_darkens_one_gap_column_per_game_pixel() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    for window in [(720, 480), (640, 480)] {
+        c.fit(window);
+        c.set_screen_effect(ScreenEffect::Authentic);
+        c.set_authentic_screen(Screen::Gba);
+        c.set_screen_power(1.0);
+        c.begin_frame();
+        c.upload_game(&flat_shot([0xff, 0xff, 0xff]));
+        c.draw_game();
+        let (w, h) = c.frame_size();
+        let frame = c.read_frame();
+        let y = h as usize / 2 + 1;
+        let lit = (0..w as usize)
+            .map(|x| at(&frame, w, x, y)[1])
+            .max()
+            .unwrap();
+        let gaps = (0..w as usize)
+            .filter(|&x| at(&frame, w, x, y)[1] + 20 < lit)
+            .count();
+        assert_eq!(gaps, SRC_W as usize, "{window:?}: {gaps} gap columns");
+    }
+}
+
+#[test]
+fn an_authentic_game_boy_draws_grey_as_dots_on_its_panel() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    c.set_picture([
+        GB_RECT[0],
+        GB_RECT[1],
+        GB_RECT[0] + GB_RECT[2],
+        GB_RECT[1] + GB_RECT[3],
+    ]);
+    c.set_game_source_rect(GB_RECT);
+    c.fit((OUT_W, OUT_H));
+    c.set_screen_effect(ScreenEffect::Authentic);
+    c.set_screen_power(1.0);
+    let mut panels = Vec::new();
+    for screen in [Screen::Pocket, Screen::Dmg] {
+        c.set_authentic_screen(screen);
+        c.begin_frame();
+        c.upload_game(&gb_shaped(
+            |x, _| {
+                if x < 80 {
+                    [0, 0, 0]
+                } else {
+                    [0xff, 0xff, 0xff]
+                }
+            },
+            [0, 0, 0],
+        ));
+        c.draw_game();
+        let frame = c.read_frame();
+        // The middles of game pixels 140 and 20 on row 72, 4.5 by 3.33 screen pixels each.
+        let lit = px(&frame, 632, 241);
+        let dark = px(&frame, 92, 241);
+        assert!(
+            lit[1] > dark[1] + 40,
+            "{screen:?}: white {lit:?} and black {dark:?} are too close"
+        );
+        panels.push(lit);
+    }
+    assert!(
+        panels[0][2] > panels[1][2] + 40,
+        "the Pocket's grey panel and the DMG's green one came out alike: {panels:?}"
+    );
+}
+
+/// A DMG drawing `inside` at the stretched 4.5 by 3.33 screen pixels per game pixel.
+fn authentic_dmg(inside: impl Fn(usize, usize) -> [u8; 3]) -> Option<Vec<u8>> {
+    let (_g, _s, mut c) = compositor()?;
+    c.set_picture([
+        GB_RECT[0],
+        GB_RECT[1],
+        GB_RECT[0] + GB_RECT[2],
+        GB_RECT[1] + GB_RECT[3],
+    ]);
+    c.set_game_source_rect(GB_RECT);
+    c.fit((OUT_W, OUT_H));
+    c.set_screen_effect(ScreenEffect::Authentic);
+    c.set_screen_power(1.0);
+    c.set_authentic_screen(Screen::Dmg);
+    c.begin_frame();
+    c.upload_game(&gb_shaped(inside, [0, 0, 0]));
+    c.draw_game();
+    Some(c.read_frame())
+}
+
+/// The screen pixel in the middle of a dot, away from the gaps.
+fn dot_at(frame: &[u8], gx: usize, gy: usize) -> [u8; 3] {
+    px(
+        frame,
+        (gx as f32 * 4.5 + 2.25) as usize,
+        (gy as f32 * 10.0 / 3.0 + 1.67) as usize,
+    )
+}
+
+#[test]
+fn an_authentic_dmgs_middle_shades_lean_blue_green() {
+    let Some(frame) = authentic_dmg(|x, _| match x {
+        0..20 => [0xff; 3],
+        20..40 => [173; 3],
+        40..60 => [82; 3],
+        60..80 => [0; 3],
+        _ => [0xff; 3],
+    }) else {
+        return;
+    };
+    let [white, light, dark, black] = [10, 30, 50, 70].map(|gx| dot_at(&frame, gx, 72));
+    assert!(
+        light[2].min(dark[2]) > white[2].max(black[2]),
+        "the middle shades {light:?} and {dark:?} are no bluer than white {white:?} and black {black:?}"
+    );
+}
+
+#[test]
+fn an_authentic_game_boys_dots_cast_their_shadow_down_and_to_the_left() {
+    let Some(frame) = authentic_dmg(
+        |x, y| match (70..90).contains(&x) && (60..80).contains(&y) {
+            true => [0; 3],
+            false => [0xff; 3],
+        },
+    ) else {
+        return;
+    };
+    let (left, right) = (dot_at(&frame, 69, 70), dot_at(&frame, 90, 70));
+    let (below, above) = (dot_at(&frame, 80, 80), dot_at(&frame, 80, 59));
+    assert!(left[0] + 10 < right[0], "left {left:?}, right {right:?}");
+    assert!(below[0] + 10 < above[0], "below {below:?}, above {above:?}");
+}
+
+#[test]
+fn an_authentic_game_boy_fades_like_its_lcd_and_clears_slower_than_it_darkens() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    c.fit((OUT_W, OUT_H));
+    c.set_screen_effect(ScreenEffect::Authentic);
+    c.set_authentic_screen(Screen::Dmg);
+    c.set_frame_blend(FrameBlend::Ghosting);
+    c.set_screen_power(1.0);
+    let (white, black) = (flat_shot([0xff; 3]), flat_shot([0; 3]));
+    // A game pixel's middle, away from the gaps between dots.
+    let middle = |c: &mut Compositor, frame: &[u8]| {
+        c.begin_frame();
+        c.upload_game(frame);
+        c.draw_game();
+        px(&c.read_frame(), 361, 241)[1] as i32
+    };
+    for _ in 0..20 {
+        middle(&mut c, &white);
+    }
+    let lit = middle(&mut c, &white);
+    let darkening = middle(&mut c, &black);
+    for _ in 0..20 {
+        middle(&mut c, &black);
+    }
+    let dark = middle(&mut c, &black);
+    let clearing = middle(&mut c, &white);
+    assert!(
+        dark < darkening && darkening < lit,
+        "{lit} {darkening} {dark}"
+    );
+    assert!(dark < clearing && clearing < lit, "{dark} {clearing} {lit}");
+    assert!(
+        lit - darkening > clearing - dark,
+        "one frame darkened {} but cleared {}: an STN panel darkens faster",
+        lit - darkening,
+        clearing - dark
+    );
+}
+
+#[test]
+fn authentic_blends_frames_as_chosen_and_redraws_the_choice_while_paused() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    c.fit((OUT_W, OUT_H));
+    c.set_screen_effect(ScreenEffect::Authentic);
+    c.set_authentic_screen(Screen::Dmg);
+    c.set_screen_power(1.0);
+    let [black, gray, white] = [0, 128, 255].map(|level| flat_shot([level; 3]));
+    let draw = |c: &mut Compositor| {
+        c.begin_frame();
+        c.draw_game();
+        px(&c.read_frame(), 361, 241)[1]
+    };
+    let [dark, half, lit] = [&black, &gray, &white].map(|frame| {
+        c.upload_game(frame);
+        draw(&mut c)
+    });
+    let modes = [FrameBlend::Off, FrameBlend::Mix, FrameBlend::Ghosting];
+    let [off, mixed, ghosted] = modes.map(|blend| {
+        c.set_frame_blend(blend);
+        c.cut_frame_blend();
+        c.upload_game(&black);
+        c.upload_game(&white);
+        draw(&mut c)
+    });
+    assert_eq!(off, lit);
+    assert!(
+        mixed.abs_diff(half) <= 1,
+        "Mix drew {mixed}, half is {half}"
+    );
+    assert!(
+        dark < ghosted && ghosted < mixed && mixed < lit,
+        "expected the DMG to clear slowly: dark {dark}, Ghosting {ghosted}, Mix {mixed}, lit {lit}"
+    );
+    for (blend, expected) in modes.into_iter().zip([off, mixed, ghosted]) {
+        c.set_frame_blend(blend);
+        assert_eq!(draw(&mut c), expected, "paused {blend:?}");
+    }
+}
+
+#[test]
+fn an_authentic_gbc_draws_white_and_black_at_bgbs_true_brightness() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    c.fit((OUT_W, OUT_H));
+    c.set_screen_effect(ScreenEffect::Authentic);
+    c.set_authentic_screen(Screen::Gbc);
+    c.set_screen_power(1.0);
+    // BGB measured whole pixels, dots and the grid between them, out of focus: average ten by
+    // ten game pixels in the middle of the screen, clear of the glass's sheen and shade.
+    let mut settled = |rgb: [u8; 3]| {
+        let shot = flat_shot(rgb);
+        for _ in 0..20 {
+            c.begin_frame();
+            c.upload_game(&shot);
+            c.draw_game();
+        }
+        let frame = c.read_frame();
+        let mut sum = [0.0f64; 3];
+        for y in 240..270 {
+            for x in 330..360 {
+                let p = px(&frame, x, y);
+                (0..3).for_each(|i| sum[i] += (p[i] as f64 / 255.0).powf(2.2));
+            }
+        }
+        sum.map(|v| ((v / 900.0).powf(1.0 / 2.2) * 255.0).round() as u8)
+    };
+    for (rgb, bgb) in [
+        ([0xff; 3], [0x86, 0x8c, 0x7a]),
+        ([0; 3], [0x0e, 0x19, 0x1c]),
+    ] {
+        let drawn = settled(rgb);
+        assert!(
+            (0..3).all(|i| drawn[i].abs_diff(bgb[i]) <= 3),
+            "{rgb:?} drew {drawn:?}, BGB's GBC reality draws {bgb:?}"
+        );
+    }
+}
+
+/// The middle of a plain picture after each frame in `frames`, blended `blend`.
+fn blended(blend: FrameBlend, screen: Screen, frames: &[[u8; 3]]) -> Option<Vec<u8>> {
     let (_g, _s, mut c) = compositor()?;
     c.fit((OUT_W, OUT_H));
     c.set_game_source_rect(WHOLE);
     c.set_screen_effect(ScreenEffect::None);
-    c.set_lcd(lcd);
+    c.set_authentic_screen(screen);
+    c.set_lcd(match screen {
+        Screen::Gba => slot_gfx::Lcd::Gba,
+        Screen::Gbc => slot_gfx::Lcd::Gbc,
+        _ => slot_gfx::Lcd::Dmg,
+    });
     c.set_frame_blend(blend);
     c.set_screen_power(1.0);
     let shown = frames
@@ -1609,7 +1874,11 @@ fn blended(blend: FrameBlend, lcd: Lcd, frames: &[[u8; 3]]) -> Option<Vec<u8>> {
 
 #[test]
 fn frame_blending_off_shows_each_frame_as_it_comes() {
-    let Some(shown) = blended(FrameBlend::Off, Lcd::Gba, &[[0xff; 3], [0; 3], [0xff; 3]]) else {
+    let Some(shown) = blended(
+        FrameBlend::Off,
+        Screen::Gba,
+        &[[0xff; 3], [0; 3], [0xff; 3]],
+    ) else {
         return;
     };
     assert_eq!(shown, [0xff, 0, 0xff]);
@@ -1618,7 +1887,7 @@ fn frame_blending_off_shows_each_frame_as_it_comes() {
 #[test]
 fn mix_blends_each_frame_half_and_half_with_the_one_before_on_the_gpu() {
     let frames = [[0xff; 3], [0; 3], [0xff; 3], [0xff; 3]];
-    let Some(shown) = blended(FrameBlend::Mix, Lcd::Gba, &frames) else {
+    let Some(shown) = blended(FrameBlend::Mix, Screen::Gba, &frames) else {
         return;
     };
     assert_eq!(
@@ -1639,10 +1908,10 @@ fn mix_blends_each_frame_half_and_half_with_the_one_before_on_the_gpu() {
 }
 
 #[test]
-fn ghosting_fades_like_the_screens_lcd_and_settles() {
+fn ghosting_without_authentic_fades_like_the_screens_lcd_and_settles() {
     let mut frames = vec![[0xff; 3]; 4];
     frames.extend([[0; 3]; 30]);
-    let Some(shown) = blended(FrameBlend::Ghosting, Lcd::Gba, &frames) else {
+    let Some(shown) = blended(FrameBlend::Ghosting, Screen::Gba, &frames) else {
         return;
     };
     let fading = &shown[4..];
@@ -1670,11 +1939,13 @@ fn blending_a_still_picture_leaves_it_as_sharp_as_no_blending() {
     };
     c.fit((OUT_W, OUT_H));
     c.set_game_source_rect(WHOLE);
-    c.set_screen_effect(ScreenEffect::None);
+    c.set_authentic_screen(Screen::Dmg);
     c.set_screen_power(1.0);
     let stripes = every_fourth_column_lit();
-    let mut drawn = |blend: FrameBlend| {
+    let mut drawn = |effect: ScreenEffect, blend: FrameBlend| {
+        c.set_screen_effect(effect);
         c.set_frame_blend(blend);
+        c.cut_frame_blend();
         for _ in 0..30 {
             c.begin_frame();
             c.upload_game(&stripes);
@@ -1682,14 +1953,22 @@ fn blending_a_still_picture_leaves_it_as_sharp_as_no_blending() {
         }
         c.read_window((OUT_W, OUT_H))
     };
-    let off = drawn(FrameBlend::Off);
-    for blend in [FrameBlend::Mix, FrameBlend::Ghosting] {
-        assert!(
-            drawn(blend) == off,
-            "{blend:?} drew a still picture differently"
-        );
+    let plain = drawn(ScreenEffect::None, FrameBlend::Off);
+    for effect in [ScreenEffect::Authentic, ScreenEffect::None] {
+        let off = drawn(effect, FrameBlend::Off);
+        if effect == ScreenEffect::None {
+            assert!(off == plain, "switching from Authentic changed the picture");
+        }
+        for blend in [FrameBlend::Mix, FrameBlend::Ghosting] {
+            assert!(
+                drawn(effect, blend) == off,
+                "{effect:?} with {blend:?} drew a still picture differently"
+            );
+        }
     }
 }
+
+/// The middle of a plain picture, drawn without a new frame from the game.
 fn redrawn(c: &mut Compositor) -> u8 {
     c.begin_frame();
     c.draw_game();
@@ -1705,7 +1984,7 @@ fn a_paused_game_shows_a_new_blending_choice_without_another_frame() {
     c.fit((OUT_W, OUT_H));
     c.set_game_source_rect(WHOLE);
     c.set_screen_effect(ScreenEffect::None);
-    c.set_lcd(Lcd::Gba);
+    c.set_authentic_screen(Screen::Gba);
     c.set_screen_power(1.0);
     for rgb in [[0xff; 3], [0; 3]] {
         c.begin_frame();
@@ -1734,7 +2013,7 @@ fn a_cut_blends_nothing_of_the_picture_before_it() {
     c.fit((OUT_W, OUT_H));
     c.set_game_source_rect(WHOLE);
     c.set_screen_effect(ScreenEffect::None);
-    c.set_lcd(Lcd::Gba);
+    c.set_authentic_screen(Screen::Gba);
     c.set_screen_power(1.0);
     for blend in [FrameBlend::Mix, FrameBlend::Ghosting] {
         c.set_frame_blend(blend);
@@ -1783,4 +2062,119 @@ fn blending_chosen_after_a_lone_frame_blends_the_next_frame_with_it() {
     let frame = c.read_window((OUT_W, OUT_H));
     let mixed = px(&frame, OUT_W as usize / 2, OUT_H as usize / 2)[1];
     assert!(mixed.abs_diff(0x80) <= 1, "white then black showed {mixed}");
+}
+
+fn max_band_step(
+    frame: &[u8],
+    width: usize,
+    xs: std::ops::Range<usize>,
+    ys: std::ops::Range<usize>,
+) -> f64 {
+    let row_mean = |y: usize| -> f64 {
+        let sum: f64 = xs
+            .clone()
+            .map(|x| frame[(y * width + x) * 4 + 1] as f64)
+            .sum();
+        sum / xs.len() as f64
+    };
+    let means: Vec<f64> = ys.map(row_mean).collect();
+    means
+        .windows(4)
+        .map(|w| (w[0] - w[3]).abs())
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn authentic_gba_lower_third_shade_dithers_instead_of_banding() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    c.fit((OUT_W, OUT_H));
+    c.set_game_source_rect(WHOLE);
+    c.set_screen_effect(ScreenEffect::Authentic);
+    c.set_authentic_screen(Screen::Gba);
+    c.set_authentic_glass(false, true);
+    c.set_screen_power(1.0);
+    c.begin_frame();
+    c.upload_game(&flat_shot([0; 3]));
+    c.draw_game();
+    let frame = c.read_frame();
+
+    let step = max_band_step(&frame, OUT_W as usize, 160..224, 280..470);
+    assert!(
+        step < 0.4,
+        "expected smooth dithered shade gradient, got 4-row step {step:.3}"
+    );
+    let top_g = frame[(240 * OUT_W as usize + 192) * 4 + 1];
+    let bot_g = frame[(470 * OUT_W as usize + 192) * 4 + 1];
+    assert!(
+        bot_g + 3 <= top_g,
+        "expected lower-third shade to darken black screen: top {top_g}, bottom {bot_g}"
+    );
+    // Flat region clear of sheen and shade stays clean and uniform.
+    let mid: Vec<u8> = (200..220)
+        .map(|x| frame[(220 * OUT_W as usize + x) * 4 + 1])
+        .collect();
+    assert!(
+        mid.windows(2).all(|w| w[0] == w[1]),
+        "flat unshaded region should not be dithered: {mid:?}"
+    );
+}
+
+#[test]
+fn authentic_bezel_shade_over_dark_gba_dithers_instead_of_banding() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    let (w, h) = (640usize, 480usize);
+    c.fit((w as u32, h as u32));
+    c.set_game_source_rect(WHOLE);
+    c.set_sp_frame(false);
+    c.set_game_layout(game_layout(
+        (w as u32, h as u32),
+        (240, 160),
+        Sizing::Integer,
+    ));
+    c.set_screen_effect(ScreenEffect::Authentic);
+    c.set_authentic_screen(Screen::Gba);
+    c.set_authentic_glass(false, false);
+    c.set_screen_power(1.0);
+
+    // Opaque bezel outside the 480x320 GBA window, smooth black shade in the lower third.
+    let mut bezel = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let o = (y * w + x) * 4;
+            if !(80..560).contains(&x) || !(80..400).contains(&y) {
+                bezel[o..o + 4].copy_from_slice(&[90, 95, 100, 255]);
+            } else if y >= 260 {
+                let a = ((y - 260) as f32 / 140.0 * 40.0).round() as u8;
+                bezel[o..o + 4].copy_from_slice(&[0, 0, 0, a]);
+            }
+        }
+    }
+    let tex = c.create_texture(w as u32, h as u32, &bezel);
+    c.set_game_bezel(Some(tex));
+
+    c.begin_frame();
+    c.upload_game(&flat_shot([0; 3]));
+    c.draw_list(&[Draw::Game]);
+    let frame = c.read_frame();
+
+    let step = max_band_step(&frame, w, 160..224, 265..395);
+    assert!(
+        step < 0.4,
+        "expected smooth dithered bezel shade, got 4-row step {step:.3}"
+    );
+    // Opaque bezel frame outside the window stays exact.
+    assert_eq!(
+        &frame[(20 * w + 20) * 4..(20 * w + 20) * 4 + 4],
+        &[90, 95, 100, 255]
+    );
+    // Clear upper window stays untouched (no dither where bezel alpha == 0).
+    let clear: Vec<u8> = (200..220).map(|x| frame[(160 * w + x) * 4 + 1]).collect();
+    assert!(
+        clear.windows(2).all(|w| w[0] == w[1]),
+        "unshaded window pixels should not be dithered: {clear:?}"
+    );
 }

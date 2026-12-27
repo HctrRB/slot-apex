@@ -54,6 +54,7 @@ pub fn example_faces() -> [CartFace; 2] {
         title: "APOTRIS".into(),
         code: String::new(),
         shell: None,
+        sealed: false,
         tags: Vec::new(),
     };
     let (w, h) = label_size(&cart);

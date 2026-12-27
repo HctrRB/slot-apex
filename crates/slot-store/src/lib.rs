@@ -5,6 +5,7 @@ macro_rules! eprintln {
     }};
 }
 
+mod apex;
 mod atomic;
 mod bindings;
 pub mod cart_shell;
@@ -28,6 +29,11 @@ mod slot_state;
 mod stamp;
 mod zone;
 
+pub use apex::{
+    apex_state_generation, apex_state_path, read_apex_state, write_apex_state, ApexState,
+    ApexStateCache, BootVideoMode, BootVideoVolume, Language, LedMode, PowerProfile, RefreshMode,
+    RewindBufferMb, RewindSpeed, RumbleLevel, APEX_STATE_FILE,
+};
 pub use atomic::{atomic_write, sweep_temps};
 pub use bindings::{
     read_carousel, read_controls, read_shortcuts, write_carousel, write_controls, write_shortcuts,
@@ -61,9 +67,9 @@ pub use scan::{
 pub use shots::{shot_stamp, ShotDir, ShotEntry, SCREENSHOTS_DIR};
 pub use slot_state::{
     bezel_for_scale, bezel_scale, legacy_turbo_off, read_slot_state, write_slot_state, Appearance,
-    BatteryDisplay, BezelPick, Blending, KidMode, Recent, Scale, Shader, ShelfMode, SlotState,
-    Stretch, WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, CONTRAST_MAX, DIM_MAX,
-    FF_SPEEDS, FF_SPEED_DEFAULT, KID_SHELF_ALL, LID_OFF_MIN, RECENTS_MAX, SATURATION_MAX,
+    BatteryDisplay, BezelPick, Blending, GbModel, KidMode, Recent, Scale, Shader, ShelfMode,
+    SlotState, Stretch, WallpaperPick, WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, CONTRAST_MAX,
+    DIM_MAX, FF_SPEEDS, FF_SPEED_DEFAULT, KID_SHELF_ALL, LID_OFF_MIN, RECENTS_MAX, SATURATION_MAX,
     SUNLIGHT_MAX, VOLUME_MAX,
 };
 pub use stamp::{

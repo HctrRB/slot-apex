@@ -115,7 +115,7 @@ See [Customization](customizing.md) for details on how to make your own.
 
 ## Overlays
 
-An overlay is a translucent image laid over the game, under the bezel. slot does not ship with any. 
+An overlay is a translucent image laid over the game, under the bezel. slot does not ship with any.
 
 The Overlay row only appears after you add one.
 

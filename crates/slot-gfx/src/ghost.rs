@@ -82,6 +82,16 @@ impl Ghost {
         })
     }
 
+    pub fn set_filter(&mut self, filter: gl::types::GLenum) {
+        unsafe {
+            for t in self.tex {
+                gl::BindTexture(gl::TEXTURE_2D, t);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, filter as i32);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, filter as i32);
+            }
+        }
+    }
+
     pub fn reset(&mut self) {
         self.primed = false;
     }

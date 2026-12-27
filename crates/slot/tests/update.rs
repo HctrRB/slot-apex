@@ -155,6 +155,7 @@ fn release_zip(extra: &[(&str, &[u8])]) -> Vec<u8> {
         ("slot-v1.12.0/System/mgba_libretro.so", b"mgba"),
         ("slot-v1.12.0/System/gpsp_libretro.so", b"gpsp"),
         ("slot-v1.12.0/System/gambatte_libretro.so", b"gambatte"),
+        ("slot-v1.12.0/System/armgba_libretro.so", b"armgba"),
     ];
     entries.extend_from_slice(extra);
     zip_of(&entries)
@@ -166,7 +167,7 @@ fn parse_release_reads_the_version_url_and_digest() {
     assert_eq!(r.version, "1.11.0");
     assert_eq!(
         r.url,
-        "https://github.com/slot-cfw/slot/releases/download/v1.11.0/slot-v1.11.0-h700.zip"
+        "https://github.com/pvaibhav/slot/releases/download/v1.11.0/slot-v1.11.0-h700.zip"
     );
     assert_eq!(r.size, 6919551);
     assert_eq!(&r.sha256[..2], &[0xe7, 0x8b]);
@@ -199,6 +200,33 @@ fn newer_compares_numerically() {
     assert!(!newer("1.11.0", "1.11.0"));
     assert!(!newer("1.11.0", "1.12.0"));
     assert!(!newer("1.12.0-rc1", "1.11.0"));
+}
+
+#[test]
+fn newer_counts_fork_releases_of_the_same_upstream_version() {
+    assert!(newer("1.14.0-pvaibhav.2", "1.14.0-pvaibhav.1"));
+    assert!(newer("1.14.0-pvaibhav.10", "1.14.0-pvaibhav.9"));
+    assert!(newer("1.14.0-pvaibhav.1", "1.13.0-pvaibhav.3"));
+    assert!(newer("1.14.0-pvaibhav.1", "1.14.0"));
+    assert!(!newer("1.14.0", "1.14.0-pvaibhav.1"));
+    assert!(!newer("1.14.0-pvaibhav.1", "1.14.0-pvaibhav.1"));
+    assert!(!newer("1.14.0-someone.2", "1.14.0"));
+    assert!(!newer("1.14.0-pvaibhav.x", "1.14.0"));
+}
+
+#[test]
+fn a_fork_release_is_found_in_this_forks_releases() {
+    let json = release_json(
+        "v1.14.0-pvaibhav.1",
+        "slot-v1.14.0-pvaibhav.1-h700.zip",
+        &"ab".repeat(32),
+    );
+    let release = parse_release(&json, Device::H700).unwrap();
+    assert_eq!(release.version, "1.14.0-pvaibhav.1");
+    assert_eq!(
+        release.url,
+        "https://github.com/pvaibhav/slot/releases/download/v1.14.0-pvaibhav.1/slot-v1.14.0-pvaibhav.1-h700.zip"
+    );
 }
 
 #[test]
@@ -246,6 +274,7 @@ fn stage_unpacks_only_system_and_writes_the_manifest_last() {
     assert_eq!(
         listed,
         [
+            "armgba_libretro.so",
             "bezels/640x480.png",
             "gambatte_libretro.so",
             "gpsp_libretro.so",
@@ -290,6 +319,22 @@ fn ota_bundle_carries_gambatte() {
     stage(d.path(), &release_zip(&[])).unwrap();
     let listed = std::fs::read_to_string(d.path().join("System.new/.manifest")).unwrap();
     assert!(listed.lines().any(|l| l == "gambatte_libretro.so"));
+}
+
+#[test]
+fn ota_bundle_carries_armgba() {
+    let d = tempfile::tempdir().unwrap();
+    let zip = zip_of(&[
+        ("slot-v1.12.0/System/slot", b"bin"),
+        ("slot-v1.12.0/System/launch_frontend.sh", b"sh"),
+        ("slot-v1.12.0/System/mgba_libretro.so", b"mgba"),
+        ("slot-v1.12.0/System/gpsp_libretro.so", b"gpsp"),
+        ("slot-v1.12.0/System/gambatte_libretro.so", b"gambatte"),
+    ]);
+    assert_eq!(stage(d.path(), &zip), Err(UpdateFail::Bad));
+    stage(d.path(), &release_zip(&[])).unwrap();
+    let listed = std::fs::read_to_string(d.path().join("System.new/.manifest")).unwrap();
+    assert!(listed.lines().any(|l| l == "armgba_libretro.so"));
 }
 
 #[test]
@@ -599,14 +644,14 @@ fn clean_baseos_removes_only_our_stale_files() {
     }
 }
 
-type Ranged = (
+type RangedResult = (
     Result<[u8; 32], UpdateFail>,
     Vec<u8>,
     Vec<(u64, u64)>,
     Vec<u64>,
 );
 
-fn ranged(body: &[u8], chunk: u64, short_at: Option<u64>) -> Ranged {
+fn ranged(body: &[u8], chunk: u64, short_at: Option<u64>) -> RangedResult {
     let mut asked = Vec::new();
     let mut out = Vec::new();
     let mut seen = Vec::new();
@@ -717,7 +762,7 @@ fn parse_release_gives_the_ds_plus_its_own_zip() {
     assert_eq!(r.version, "1.11.0");
     assert_eq!(
         r.url,
-        "https://github.com/slot-cfw/slot/releases/download/v1.11.0/slot-v1.11.0-rgdsplus.zip"
+        "https://github.com/pvaibhav/slot/releases/download/v1.11.0/slot-v1.11.0-rgdsplus.zip"
     );
     assert_eq!(r.size, 8000000);
     assert_eq!(&r.sha256[..2], &[0xaa, 0x8b]);
@@ -790,7 +835,7 @@ fn offered_on(target: &str, json: &str) -> Option<String> {
         u64::MAX / 2,
         &mut fetch,
         Running {
-            slot: "1.16.1",
+            slot: "1.16.1-pvaibhav.1",
             baseos: Some((target, "1.6.1")),
         },
     ) {
@@ -827,19 +872,25 @@ fn only_the_3_by_2_devices_follow_the_current_channel() {
 fn a_3_by_2_device_is_offered_the_current_release() {
     let json = format!(
         r#"{{"stable": {}, "current": {}}}"#,
-        entry("v1.16.1"),
-        entry("v1.17.0")
+        entry("v1.16.1-pvaibhav.1"),
+        entry("v1.17.0-pvaibhav.1")
     );
-    assert_eq!(offered_on("rgsp", &json).as_deref(), Some("1.17.0"));
-    assert_eq!(offered_on("rg34xxsp", &json).as_deref(), Some("1.17.0"));
+    assert_eq!(
+        offered_on("rgsp", &json).as_deref(),
+        Some("1.17.0-pvaibhav.1")
+    );
+    assert_eq!(
+        offered_on("rg34xxsp", &json).as_deref(),
+        Some("1.17.0-pvaibhav.1")
+    );
 }
 
 #[test]
 fn other_devices_stay_on_the_stable_release() {
     let json = format!(
         r#"{{"stable": {}, "current": {}}}"#,
-        entry("v1.16.1"),
-        entry("v1.17.0")
+        entry("v1.16.1-pvaibhav.1"),
+        entry("v1.17.0-pvaibhav.1")
     );
     assert_eq!(offered_on("rg35xxsp", &json), None);
     assert_eq!(offered_on("rg28xx", &json), None);
@@ -847,6 +898,9 @@ fn other_devices_stay_on_the_stable_release() {
 
 #[test]
 fn a_3_by_2_device_reads_stable_when_there_is_no_current_channel() {
-    let json = format!(r#"{{"stable": {}}}"#, entry("v1.17.0"));
-    assert_eq!(offered_on("rgsp", &json).as_deref(), Some("1.17.0"));
+    let json = format!(r#"{{"stable": {}}}"#, entry("v1.17.0-pvaibhav.1"));
+    assert_eq!(
+        offered_on("rgsp", &json).as_deref(),
+        Some("1.17.0-pvaibhav.1")
+    );
 }

@@ -5,7 +5,9 @@ macro_rules! eprintln {
     }};
 }
 
+mod authentic;
 mod bezel;
+mod displaycal;
 mod draw;
 mod ds;
 mod fbdev;
@@ -31,6 +33,7 @@ mod quad;
 mod shaders;
 mod surface;
 
+pub use authentic::Screen;
 pub use bezel::{bezel_column, framed, game_rect, hole_on_top, lifted_rect, screen_rect};
 pub use draw::{paper_bounds, paper_flap_shows, Draw, TexId};
 pub use ds::{

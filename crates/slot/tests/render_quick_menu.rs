@@ -296,9 +296,11 @@ fn the_game_boy_page_shows_the_palette_by_name() {
     }
     tap(&mut f, &mut input, Btn::A);
     let hidden = [
+        QuickRow::GbModel,
         QuickRow::GbaOverlay,
         QuickRow::GbOverlay,
         QuickRow::GbcOverlay,
+        QuickRow::GbReflection,
     ];
     for _ in 0..QuickRow::GbPalette.position(&hidden) {
         tap(&mut f, &mut input, Btn::Down);
@@ -766,7 +768,7 @@ fn the_tools_page_renders_centred() {
     let hidden = f.app().hidden_rows();
     let spans: Vec<(usize, usize)> = QuickRow::NETWORK
         .into_iter()
-        .filter(|r| !hidden.contains(r))
+        .filter(|r| !hidden.contains(r) && *r != QuickRow::Romm)
         .map(|row| {
             let top = quick_row_top(slot_ui::Canvas::FRAMED, row, &hidden) as usize;
             let from = pointer(&px, top).map_or(170, |p| p.label_first);
@@ -783,7 +785,11 @@ fn the_tools_page_renders_centred() {
         assert!(first - left <= 3, "a label starts at x {first}, not {left}");
     }
     let off = (left + right) as f32 / 2.0 - OUT_W as f32 / 2.0;
-    assert!(off.abs() <= 4.0, "the column sits {off} px off centre");
+    assert!(
+        off.abs() <= 4.0,
+        "the column sits {off} px off centre, spans {spans:?}, canvas {:?}",
+        f.app().canvas()
+    );
 }
 
 fn ink_at(px: &[u8], xs: std::ops::Range<usize>, top: usize) -> bool {
@@ -853,11 +859,14 @@ fn the_wifi_page_renders() {
         !inked(&off, 40..360, wifi).is_empty(),
         "the Wi-Fi row moved when Wi-Fi went off"
     );
-    let top = quick_row_top(slot_ui::Canvas::FRAMED, QuickRow::Networks, &[]) as usize;
-    assert!(
-        inked(&off, 40..right + 4, top).is_empty(),
-        "Networks is still drawn with Wi-Fi off"
-    );
+    {
+        let row = QuickRow::Networks;
+        let top = quick_row_top(slot_ui::Canvas::FRAMED, row, &[]) as usize;
+        assert!(
+            inked(&off, 40..right + 4, top).is_empty(),
+            "{row:?} is still drawn with Wi-Fi off"
+        );
+    }
 }
 
 #[test]

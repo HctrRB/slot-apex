@@ -8,7 +8,7 @@ use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
 use slot_retro::LinkChannel;
 use slot_store::{
     format_stamp, parse_stamp, read_slot_state, scan, write_slot_state, BatteryDisplay, BezelPick,
-    Blending, Cart, Collection, Core, GbColors, KidMode, Platform, Recent, Scale, Shader,
+    Blending, Cart, Collection, Core, GbColors, GbModel, KidMode, Platform, Recent, Scale, Shader,
     ShelfMode, ShotDir, ShotEntry, SlotState, StateEntry, StateRing, Stretch, WallpaperPick,
     WallpaperTint, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, CONTRAST_MAX, DIM_MAX, FF_SPEEDS, RING_MAX,
     SATURATION_MAX, SUNLIGHT_MAX, VOLUME_MAX,
@@ -19,13 +19,14 @@ use slot_ui::{
     ClockFaces, ClockPicker, ClockRow, ClockScreen, Draw, FfState, GbShell, Guide, Hud, HudKind,
     Icon, LinkBadge, Millis, Placed, Polaroids, PowerChoice, QuickMenu, QuickMenuFaces, QuickRow,
     QuickValue, Refusal, Seats, Shelf, ShotMode, ShotViewer, SlotChrome, TexId, Toast, CART_W,
-    GBA_SEATS, HINT_EDGE, HOP_LIFT, MOUTH_H, REPEAT_DELAY_MS, SHADOW_H, SHADOW_W, TURN_PAD,
+    HINT_EDGE, HOP_LIFT, MOUTH_H, REPEAT_DELAY_MS, SHADOW_H, SHADOW_W, TURN_PAD, UPDATE_SEATS,
 };
 
 use crate::art::jobs::{no_art_jobs, ArtEvent, ArtJob, ArtJobs};
 use crate::art::make::Kind as ArtKind;
 use crate::audio::Sfx;
 use crate::ble::{Ble, BleWant, Heard};
+use crate::cheats::{self, Cheat};
 use crate::core_picker::{Chip, CorePicker, Outcome, Press};
 use crate::fetch_art::{
     stage_at, FetchArt, FetchTex, Landed as ArtLanded, Run as ArtRun, Scene as ArtScene, Stage,
@@ -392,6 +393,7 @@ pub const UNPLUG_HOLD_MS: Millis = slot_ui::HUD_MS;
 pub const RADIO_BYE_MS: Millis = 250;
 
 pub type NameFace = (String, [(TexId, u32, u32); 2]);
+type FacePair = [(TexId, u32, u32); 2];
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct BoxArtFaces {
@@ -602,6 +604,7 @@ fn shelled(colour: [u8; 3], finish: slot_store::ShellFinish) -> Cart {
             colour,
             finish,
         }),
+        sealed: false,
         tags: Vec::new(),
     }
 }
@@ -706,6 +709,18 @@ pub struct App {
     snapshot: Option<Box<dyn Snapshot>>,
     core: Core,
     colour_pending: Option<bool>,
+    /// The game in the slot's cheats, the Cheats page's selected row, the codes the core is to
+    /// run next, and the cheats' names as drawn.
+    cheats: Vec<Cheat>,
+    cheat_row: usize,
+    cheats_pending: Option<Vec<String>>,
+    cheat_faces: Vec<[(TexId, u32, u32); 2]>,
+    achievement_rows: Vec<(String, String)>,
+    achievement_row: usize,
+    achievement_faces: Vec<[(TexId, u32, u32); 2]>,
+    achievement_val_faces: Vec<Option<FacePair>>,
+    apex_snapshot: slot_store::ApexState,
+    auto_dimmed: bool,
     palette_live: bool,
     palette_pending: Option<GbColors>,
     sunlight_manual: Option<u8>,
@@ -715,6 +730,7 @@ pub struct App {
     ble_on: bool,
     ble_warm: bool,
     ble_warm_at: Option<Millis>,
+    apex_cache: slot_store::ApexStateCache,
     heard: HashMap<u16, Heard>,
     first_heard: HashMap<u16, Millis>,
     session: Option<u16>,
@@ -789,6 +805,7 @@ pub struct App {
     slot_letter: Option<char>,
     shelf_named: Option<Millis>,
     shelf_clock: slot_ui::Printed,
+    achievement_sync: Option<slot_ui::SyncIndicator>,
     hud: Hud,
     screen: f32,
     blank_s: f32,
@@ -1241,6 +1258,16 @@ impl App {
             snapshot: None,
             core: Core::default(),
             colour_pending: None,
+            cheats: Vec::new(),
+            cheat_row: 0,
+            cheats_pending: None,
+            cheat_faces: Vec::new(),
+            achievement_rows: Vec::new(),
+            achievement_row: 0,
+            achievement_faces: Vec::new(),
+            achievement_val_faces: Vec::new(),
+            apex_snapshot: slot_store::ApexState::default(),
+            auto_dimmed: false,
             palette_live: false,
             palette_pending: None,
             sunlight_manual: None,
@@ -1250,6 +1277,7 @@ impl App {
             ble_on: false,
             ble_warm: false,
             ble_warm_at: None,
+            apex_cache: slot_store::ApexStateCache::new(),
             heard: HashMap::new(),
             first_heard: HashMap::new(),
             session: None,
@@ -1324,6 +1352,7 @@ impl App {
             slot_letter: None,
             shelf_named: None,
             shelf_clock: slot_ui::Printed::default(),
+            achievement_sync: None,
             hud: Hud::new(),
             screen: 0.0,
             blank_s: 0.0,
@@ -1378,6 +1407,7 @@ impl App {
         app.root = Some(root.to_path_buf());
         app.loading = loading;
         app.state = read_slot_state(root);
+        app.apex_snapshot = app.apex_cache.get(root).clone();
         let turbo_off = slot_store::legacy_turbo_off(root);
         app.give_wallpapers(root);
         tell_libc_the_zone(app.state.zone);
@@ -2706,6 +2736,17 @@ impl App {
         if !self.palette_live {
             hidden.push(QuickRow::Palette);
         }
+        let platform = self.playing_platform();
+        if self.authentic(platform) {
+            hidden.extend([QuickRow::ColourCorrection, QuickRow::Palette]);
+        }
+        if !(self.authentic(platform) && platform == Platform::Gb) {
+            hidden.push(QuickRow::Model);
+        }
+        // The glass's reflection is Authentic's; no other shader draws one.
+        if !self.authentic(platform) {
+            hidden.push(QuickRow::Reflection);
+        }
         if no_bezel {
             hidden.push(QuickRow::Bezel);
         }
@@ -2741,6 +2782,11 @@ impl App {
         }
         if !self.has_shots || self.link_active() {
             hidden.push(QuickRow::Screenshots);
+        }
+        if self.link_active() {
+            hidden.push(QuickRow::Cheats);
+            hidden.push(QuickRow::Achievements);
+            hidden.push(QuickRow::PlayApex);
         }
         if !self.has_guide || self.link_active() {
             hidden.push(QuickRow::Guide);
@@ -2844,6 +2890,9 @@ impl App {
             (QuickRow::Bezel, Platform::Gba) => QuickRow::GbaBezel,
             (QuickRow::Bezel, Platform::Gb) => QuickRow::GbBezel,
             (QuickRow::Bezel, Platform::Gbc) => QuickRow::GbcBezel,
+            (QuickRow::Reflection, Platform::Gba) => QuickRow::GbaReflection,
+            (QuickRow::Reflection, Platform::Gb) => QuickRow::GbReflection,
+            (QuickRow::Reflection, Platform::Gbc) => QuickRow::GbcReflection,
             (QuickRow::Scale, Platform::Gba) => QuickRow::GbaScale,
             (QuickRow::Scale, Platform::Gb) => QuickRow::GbScale,
             (QuickRow::Scale, Platform::Gbc) => QuickRow::GbcScale,
@@ -2859,13 +2908,22 @@ impl App {
 
     pub fn quick_value(&self, row: QuickRow) -> Option<QuickValue> {
         match row {
+            QuickRow::GbModel | QuickRow::Model => Some(match self.state.gb_model {
+                GbModel::Dmg => QuickValue::GameBoy,
+                GbModel::Pocket => QuickValue::Pocket,
+                GbModel::Light => QuickValue::Light,
+            }),
             QuickRow::Shader
             | QuickRow::ColourCorrection
             | QuickRow::PlayBrightness
             | QuickRow::PlayBlueLight
             | QuickRow::PlaySaturation
             | QuickRow::PlayContrast
+            | QuickRow::Reflection
             | QuickRow::Scale => self.quick_value(self.playing_row(row)),
+            QuickRow::GbaReflection => Some(QuickValue::flag(self.state.reflection_gba)),
+            QuickRow::GbReflection => Some(QuickValue::flag(self.state.reflection_gb)),
+            QuickRow::GbcReflection => Some(QuickValue::flag(self.state.reflection_gbc)),
             QuickRow::Stretch => match self.playing_row(row) {
                 QuickRow::Stretch => None,
                 row => self.quick_value(row),
@@ -2875,9 +2933,9 @@ impl App {
             QuickRow::GbcScale => Some(scale_value(self.resolved_scale(Platform::Gbc))),
             QuickRow::GbStretch => Some(stretch_value(self.resolved_stretch(Platform::Gb))),
             QuickRow::GbcStretch => Some(stretch_value(self.resolved_stretch(Platform::Gbc))),
-            QuickRow::GbaBlending => Some(blending_value(self.state.blending_gba)),
-            QuickRow::GbcBlending => Some(blending_value(self.state.blending_gbc)),
-            QuickRow::GbBlending => Some(blending_value(self.state.blending_gb)),
+            QuickRow::GbaBlending => Some(blending_value(self.blending_for(Platform::Gba))),
+            QuickRow::GbcBlending => Some(blending_value(self.blending_for(Platform::Gbc))),
+            QuickRow::GbBlending => Some(blending_value(self.blending_for(Platform::Gb))),
             QuickRow::Blending => Some(blending_value(self.blending_in_play())),
             QuickRow::Brightness => Some(QuickValue::level(self.brightness_level())),
             QuickRow::BlueLight => Some(match self.state.blue_light {
@@ -2891,6 +2949,32 @@ impl App {
             QuickRow::Contrast => Some(match self.state.contrast {
                 0 => QuickValue::Off,
                 n => QuickValue::level(n),
+            }),
+            QuickRow::RefreshRate => Some(match self.refresh_hz() {
+                120 => QuickValue::Hz120,
+                _ => QuickValue::Hz60,
+            }),
+            QuickRow::ApexPerf => Some(match self.apex_snapshot.power_profile {
+                slot_store::PowerProfile::MaxPerformance => QuickValue::Max,
+                _ => QuickValue::Balanced,
+            }),
+            QuickRow::ApexHud => Some(QuickValue::flag(self.apex_snapshot.show_hud)),
+            QuickRow::ApexSpeakerEq => Some(match self.apex_snapshot.speaker_eq.as_str() {
+                "flat" => QuickValue::Flat,
+                "warm" => QuickValue::Warm,
+                _ => QuickValue::Clarity,
+            }),
+            QuickRow::ApexVolumeBoost => Some(match self.apex_snapshot.volume_boost.as_str() {
+                "3db" => QuickValue::Boost3db,
+                "6db" => QuickValue::Boost6db,
+                _ => QuickValue::Normal,
+            }),
+            QuickRow::ApexLed => Some(QuickValue::flag(
+                self.apex_snapshot.led_mode == slot_store::LedMode::Normal,
+            )),
+            QuickRow::ApexLanguage => Some(match self.apex_snapshot.language {
+                slot_store::Language::Spanish => QuickValue::Spanish,
+                slot_store::Language::English => QuickValue::English,
             }),
             QuickRow::ScreenGeneral => None,
             QuickRow::FastForward => QuickValue::speed(self.state.ff_speed),
@@ -2980,6 +3064,12 @@ impl App {
             | QuickRow::UndoReset
             | QuickRow::States
             | QuickRow::Screenshots
+            | QuickRow::Cheats
+            | QuickRow::CheatList
+            | QuickRow::Achievements
+            | QuickRow::AchievementList
+            | QuickRow::Apex
+            | QuickRow::PlayApex
             | QuickRow::Guide
             | QuickRow::Settings
             | QuickRow::ExitGame
@@ -3053,6 +3143,10 @@ impl App {
         self.quick_menu_faces = Some(faces);
     }
 
+    pub fn quick_menu_faces_mut(&mut self) -> Option<&mut QuickMenuFaces> {
+        self.quick_menu_faces.as_mut()
+    }
+
     pub fn set_quick_clock_faces(&mut self, dim: (TexId, u32, u32), lit: (TexId, u32, u32)) {
         self.quick_clock_faces = Some([dim, lit]);
     }
@@ -3093,7 +3187,7 @@ impl App {
         match self.panel {
             (720, 480) => "RG SP",
             (640, 480) => "RG35XXSP",
-            _ => "slot",
+            _ => "slotty",
         }
     }
 
@@ -3514,7 +3608,20 @@ impl App {
             return None;
         }
         let gba = self.playing_platform().hardware() == Platform::Gba;
+        let authentic = self.authentic(self.playing_platform());
+        // Authentic draws the lit panel around a Game Boy or GBC picture, which the SP Frame
+        // and Integer bezels would cover. Around a whole-scale picture it has its own bezel,
+        // cut from Harlequin's: the Game Boy's grey lens, or the Pocket's black one for the
+        // Pocket, Light and GBC. Elsewhere the Fit bezels' wider window shows the panel.
+        let margin = !gba && authentic;
+        let pocket = self.playing_platform() == Platform::Gbc || self.gb_model() != GbModel::Dmg;
         match (self.picture().0, self.framed_panel()) {
+            (Sizing::Band | Sizing::Integer, false) if margin => {
+                Some(BezelArt::AuthenticGb { pocket })
+            }
+            (Sizing::Integer, true) if margin => Some(BezelArt::AuthenticGb { pocket }),
+            (Sizing::Integer, true) if gba && authentic => Some(BezelArt::AuthenticGba),
+            (Sizing::Band | Sizing::Integer, true) if margin => Some(BezelArt::Fit4x3),
             (Sizing::Band, _) => Some(BezelArt::Default),
             _ if gba => None,
             (Sizing::Integer, false) => Some(BezelArt::Default),
@@ -3761,6 +3868,30 @@ impl App {
         if !self.framed_panel() {
             hidden.push(QuickRow::GbaBezel);
         }
+        for (platform, rows) in [
+            (Platform::Gba, &[QuickRow::GbaColourCorrection][..]),
+            (Platform::Gbc, &[QuickRow::GbcColourCorrection][..]),
+            (
+                Platform::Gb,
+                &[QuickRow::GbColourCorrection, QuickRow::GbPalette][..],
+            ),
+        ] {
+            if self.authentic(platform) {
+                hidden.extend_from_slice(rows);
+            }
+        }
+        if !self.authentic(Platform::Gb) {
+            hidden.push(QuickRow::GbModel);
+        }
+        for (row, platform) in [
+            (QuickRow::GbaReflection, Platform::Gba),
+            (QuickRow::GbReflection, Platform::Gb),
+            (QuickRow::GbcReflection, Platform::Gbc),
+        ] {
+            if !self.authentic(platform) {
+                hidden.push(row);
+            }
+        }
         for (row, platform) in [
             (QuickRow::GbaOverlay, Platform::Gba),
             (QuickRow::GbOverlay, Platform::Gb),
@@ -3844,6 +3975,37 @@ impl App {
         for (_, shelf) in &mut self.shelves {
             shelf.set_heart(face, w, h);
         }
+    }
+
+    pub fn set_glint_faces(&mut self, frames: Vec<TexId>) {
+        for (_, shelf) in &mut self.shelves {
+            shelf.set_glint(frames.clone());
+        }
+    }
+
+    /// Seal the carts in `ready` and unseal the rest. A changed cart's face is rebuilt, and with
+    /// `glint` a cart sealed in view catches the light. Returns the stems that changed.
+    pub fn seal(&mut self, ready: &HashSet<PathBuf>, glint: bool) -> Vec<String> {
+        let glint = glint && self.on_shelf();
+        let mut changed = Vec::new();
+        for (at, (_, shelf)) in self.shelves.iter_mut().enumerate() {
+            let seen = if glint && at == self.shelf_at {
+                shelf.on_screen()
+            } else {
+                Vec::new()
+            };
+            for i in 0..shelf.carts.len() {
+                let sealed = ready.contains(&shelf.carts[i].rom);
+                if shelf.carts[i].sealed == sealed {
+                    continue;
+                }
+                shelf.carts[i].sealed = sealed;
+                self.orphaned.extend(shelf.take_face(i));
+                shelf.glint(i, sealed && seen.contains(&i));
+                changed.push(shelf.carts[i].stem.clone());
+            }
+        }
+        changed
     }
 
     fn mark_hearts(&mut self) {
@@ -4017,6 +4179,10 @@ impl App {
         self.shelf_clock = slot_ui::Printed::new(face, w);
     }
 
+    pub fn set_achievement_sync(&mut self, icon: Option<slot_ui::SyncIndicator>) {
+        self.achievement_sync = icon;
+    }
+
     pub fn phase(&self) -> &Phase {
         &self.phase
     }
@@ -4053,6 +4219,29 @@ impl App {
             let n = shelf.carts.len();
             shelf.set_faces(faces.by_ref().take(n).collect());
         }
+    }
+
+    /// Attach completed background artwork without moving the shelf or changing its texture
+    /// handles. A stale completion cannot replace an existing/custom label or another ROM.
+    pub fn attach_label(&mut self, rom: &Path, label: std::path::PathBuf) -> Vec<TexId> {
+        let mut faces = Vec::new();
+        for (_, shelf) in &mut self.shelves {
+            let Some(index) = shelf
+                .carts
+                .iter()
+                .position(|cart| cart.rom == rom && cart.label.is_none())
+            else {
+                continue;
+            };
+            shelf.carts[index].label = Some(label.clone());
+            // The labels worker drew its face without the seal; rebuild a sealed one instead.
+            if shelf.carts[index].sealed {
+                self.orphaned.extend(shelf.take_face(index));
+            } else if let Some(face) = shelf.face(index) {
+                faces.push(face);
+            }
+        }
+        faces
     }
 
     pub fn face_wants(&self) -> Vec<FaceWant> {
@@ -4715,7 +4904,13 @@ impl App {
     }
 
     fn retire_switched_resume(&mut self) {
-        if self.link_core != Some(Core::Gpsp) || self.core != Core::Gpsp {
+        let plays_own_save = match self.link_core {
+            Some(Core::Gpsp | Core::Armgba) => true,
+            Some(Core::Mgba | Core::Gambatte) | None => false,
+            #[cfg(feature = "nds")]
+            Some(Core::Dsperate) => false,
+        };
+        if !plays_own_save || self.link_core != Some(self.core) {
             return;
         }
         let (Some(root), Some(cart)) = (self.root.clone(), self.seated_cart()) else {
@@ -4723,7 +4918,7 @@ impl App {
         };
         let (stem, platform) = (cart.stem.clone(), cart.platform);
         let own = slot_store::core_for_platform(&root, &stem, platform, self.gb_core());
-        if own == Core::Gpsp {
+        if own == self.core {
             return;
         }
         if let Some(h) = self.pending_save.take() {
@@ -4732,7 +4927,8 @@ impl App {
         let ring = StateRing::new(&root, platform, own, &stem);
         match ring.retire_resume(&format_stamp(self.wall_secs())) {
             Ok(Some(to)) => eprintln!(
-                "slot: link: gpSP keeps its own save, moved the {} resume to {}",
+                "slot: link: {} keeps its own save, moved the {} resume to {}",
+                self.core.text(),
                 own.as_str(),
                 to.display()
             ),
@@ -4793,14 +4989,18 @@ impl App {
         self.state.ff_speed != 0 && !self.link_active()
     }
 
-    pub fn end_link(&mut self) {
-        let live = self.link.is_some();
+    fn clear_link_state(&mut self) {
         self.ble_off();
         self.end_switch();
         self.join_target = None;
         self.link = None;
         self.link_player = None;
         self.sync_link_badge();
+    }
+
+    pub fn end_link(&mut self) {
+        let live = self.link.is_some();
+        self.clear_link_state();
         self.radio_bye = Some(self.now() + RADIO_BYE_MS);
         if !live {
             self.radio_down();
@@ -4830,18 +5030,14 @@ impl App {
     }
 
     pub fn bios_mismatch(&mut self) {
-        if !self.link_active() {
-            return;
-        }
-        let role = self
-            .link_client_id()
-            .map_or(self.last_role, LinkRow::from_client_id);
-        self.end_link();
-        self.hud.toast(Toast::BiosMismatch, self.now());
-        self.unplug(role);
+        self.end_link_saying(Toast::BiosMismatch);
     }
 
     pub fn peer_ended(&mut self) {
+        self.end_link_saying(Toast::PeerEnded);
+    }
+
+    fn end_link_saying(&mut self, why: Toast) {
         if !self.link_active() {
             return;
         }
@@ -4849,7 +5045,7 @@ impl App {
             .link_client_id()
             .map_or(self.last_role, LinkRow::from_client_id);
         self.end_link();
-        self.hud.toast(Toast::PeerEnded, self.now());
+        self.hud.toast(why, self.now());
         self.unplug(role);
     }
 
@@ -4874,11 +5070,42 @@ impl App {
         self.hud.set_link(badge);
     }
 
+    pub fn refresh_hz(&self) -> u32 {
+        if self.power.as_ref().is_some_and(Power::high_refresh_enabled) {
+            120
+        } else {
+            60
+        }
+    }
+
+    fn toggle_refresh_rate(&mut self) {
+        let Some(power) = self.power.as_mut() else {
+            return;
+        };
+        if !power.supports_high_refresh() {
+            return;
+        }
+        let want = !power.high_refresh_enabled();
+        power.set_backlight(0);
+        let _ok = power.set_high_refresh(want);
+        power.set_backlight(self.state.brightness + 1);
+        self.state.high_refresh = power.high_refresh_enabled();
+        self.persist();
+    }
+
     pub fn take_sfx(&mut self) -> Option<Sfx> {
         self.sfx.take()
     }
 
     pub fn set_power(&mut self, mut power: Power) {
+        if power.supports_high_refresh() {
+            if self.state.high_refresh && !power.high_refresh_enabled() {
+                power.set_backlight(0);
+            }
+            if !power.set_high_refresh(self.state.high_refresh) {
+                self.state.high_refresh = false;
+            }
+        }
         power.set_backlight(self.state.brightness + 1);
         self.headphones = power.headphones();
         self.hud.set_headphones(self.headphones);
@@ -4950,6 +5177,10 @@ impl App {
         self.left_stick = present;
     }
 
+    pub fn slot_state(&self) -> &SlotState {
+        &self.state
+    }
+
     pub fn left_stick_dpad(&self) -> bool {
         self.left_stick && self.state.left_stick_dpad
     }
@@ -4997,6 +5228,7 @@ impl App {
             Shader::Dot => ScreenEffect::Dot,
             Shader::Simpletex => ScreenEffect::Simpletex,
             Shader::Shimmerless => ScreenEffect::Shimmerless,
+            Shader::Authentic => ScreenEffect::Authentic,
         }
     }
 
@@ -5018,14 +5250,67 @@ impl App {
         }
     }
 
-    pub fn blending_for(&self, platform: Platform) -> Blending {
+    /// Whether Authentic lays the glass's reflection over this console's screen.
+    pub fn reflection(&self, platform: Platform) -> bool {
         match platform {
-            Platform::Gba | Platform::Gbav => self.state.blending_gba,
             #[cfg(feature = "nds")]
-            Platform::Nds => Blending::Off,
-            Platform::Gb => self.state.blending_gb,
-            Platform::Gbc => self.state.blending_gbc,
+            Platform::Nds => false,
+            Platform::Gba | Platform::Gbav => self.state.reflection_gba,
+            Platform::Gb => self.state.reflection_gb,
+            Platform::Gbc => self.state.reflection_gbc,
         }
+    }
+
+    pub fn authentic(&self, platform: Platform) -> bool {
+        let shader = match platform {
+            #[cfg(feature = "nds")]
+            Platform::Nds => return false,
+            Platform::Gba | Platform::Gbav => self.state.shader_gba,
+            Platform::Gb => self.state.shader_gb,
+            Platform::Gbc => self.state.shader_gbc,
+        };
+        shader == Shader::Authentic
+    }
+
+    /// What the core is asked for. Under Authentic the shader draws the screen's colours
+    /// itself, so the core's correction stays off. The core never blends frames: the GPU does.
+    pub fn core_colour_correction_for(&self, platform: Platform) -> bool {
+        self.colour_correction_for(platform) && !self.authentic(platform)
+    }
+
+    pub fn gb_model(&self) -> GbModel {
+        self.state.gb_model
+    }
+
+    pub fn blending_for(&self, platform: Platform) -> Blending {
+        let s = &self.state;
+        match (platform, self.authentic(platform)) {
+            (Platform::Gba | Platform::Gbav, true) => s.authentic_blending_gba,
+            (Platform::Gb, true) => s.authentic_blending_gb,
+            (Platform::Gbc, true) => s.authentic_blending_gbc,
+            (Platform::Gba | Platform::Gbav, false) => s.blending_gba,
+            (Platform::Gb, false) => s.blending_gb,
+            (Platform::Gbc, false) => s.blending_gbc,
+            #[cfg(feature = "nds")]
+            (Platform::Nds, _) => Blending::Off,
+        }
+    }
+
+    fn step_blending(&mut self, platform: Platform, choices: &[Blending], right: bool) {
+        let authentic = self.authentic(platform);
+        let s = &mut self.state;
+        let blending = match (platform, authentic) {
+            (Platform::Gba | Platform::Gbav, true) => &mut s.authentic_blending_gba,
+            (Platform::Gb, true) => &mut s.authentic_blending_gb,
+            (Platform::Gbc, true) => &mut s.authentic_blending_gbc,
+            (Platform::Gba | Platform::Gbav, false) => &mut s.blending_gba,
+            (Platform::Gb, false) => &mut s.blending_gb,
+            (Platform::Gbc, false) => &mut s.blending_gbc,
+            #[cfg(feature = "nds")]
+            (Platform::Nds, _) => return,
+        };
+        *blending = blending.step(choices, right);
+        self.persist();
     }
 
     pub fn blending_in_play(&self) -> Blending {
@@ -5055,6 +5340,7 @@ impl App {
     pub fn status_ink(&self) -> [u8; 3] {
         match self.phase {
             Phase::Playing { .. } | Phase::Polaroids { .. } => footer_ink(false),
+            Phase::QuickMenu { .. } if !self.two_panels => footer_ink(false),
             _ => footer_ink(self.light()),
         }
     }
@@ -5152,11 +5438,14 @@ impl App {
     }
 
     pub fn take_colour_correction(&mut self) -> Option<bool> {
-        self.colour_pending.take()
+        let platform = self.playing_platform();
+        self.colour_pending
+            .take()
+            .map(|_| self.core_colour_correction_for(platform))
     }
 
     pub fn sunlight(&self) -> Option<u8> {
-        if self.core != Core::Mgba
+        if crate::core::sunlight_option(self.core).is_none()
             || self.seated_cart().is_none()
             || self.playing_platform() != Platform::Gba
         {
@@ -5188,6 +5477,15 @@ impl App {
         self.state.gb_colors()
     }
 
+    /// The colours the core draws a Game Boy game in: grey under the Authentic shader, which
+    /// lays its own screen over the grey.
+    pub fn core_gb_colors(&self) -> GbColors {
+        match self.state.shader_gb {
+            Shader::Authentic => GbColors::Palette(slot_store::GbPalette::GRAYSCALE),
+            _ => self.state.gb_colors(),
+        }
+    }
+
     pub fn card_read(
         &self,
         what: &str,
@@ -5216,7 +5514,7 @@ impl App {
     }
 
     pub fn take_gb_colors(&mut self) -> Option<GbColors> {
-        self.palette_pending.take()
+        self.palette_pending.take().map(|_| self.core_gb_colors())
     }
 
     pub fn core(&self) -> Core {
@@ -5448,7 +5746,12 @@ impl App {
     }
 
     fn keep_ble_warm(&mut self) {
-        if self.shutting_down() || matches!(self.phase, Phase::Doze { .. }) {
+        let bt_wanted = self.root.as_deref().is_none_or(|r| {
+            // Only keep BLE pre-warmed in background when bluetooth_enabled is on
+            // (or in host tests where apex.state doesn't exist? Keep host tests compatible if FakeBle is injected!).
+            !slot_store::apex_state_path(r).is_file() || self.apex_cache.get(r).bluetooth_enabled
+        });
+        if !bt_wanted || self.shutting_down() || matches!(self.phase, Phase::Doze { .. }) {
             self.ble_warm_at = None;
             if std::mem::take(&mut self.ble_warm) && !self.ble_on {
                 self.ble.set(BleWant::Off);
@@ -5481,7 +5784,7 @@ impl App {
             let known = match crate::art::rom::cached_crc(&root, &path) {
                 Ok(crc) => Some((
                     crc,
-                    [Core::Mgba, Core::Gpsp, Core::Gambatte]
+                    Core::ALL
                         .into_iter()
                         .map(|c| (c, crate::root::bios_crc(&root, platform, c)))
                         .collect(),
@@ -5517,7 +5820,7 @@ impl App {
             game_crc: *crc,
             core: self.core,
             bios_crc: bios_of(bios, self.core),
-            kind: self.link_mode(&cart.stem).0,
+            kind: self.link_hardware,
             freq_mhz: ap.freq_mhz,
             bssid: ap.bssid,
             platform: cart.platform.hardware(),
@@ -5686,7 +5989,7 @@ impl App {
         std::thread::spawn(move || {
             let mut list = Vec::new();
             for platform in [Platform::Gba, Platform::Gb, Platform::Gbc] {
-                for core in [Core::Mgba, Core::Gpsp, Core::Gambatte] {
+                for core in Core::ALL {
                     list.push((platform, core, crate::root::bios_crc(&root, platform, core)));
                 }
             }
@@ -6035,6 +6338,9 @@ impl App {
 
     pub fn apply(&mut self, action: Action) {
         self.track_held_dir(action);
+        if self.shutting_down() {
+            return;
+        }
         match action {
             Action::LidClose => return self.doze(),
             Action::LidOpen => return self.wake(),
@@ -6425,6 +6731,12 @@ impl App {
     }
 
     fn in_game_menu_input(&mut self, row: QuickRow, action: Action) {
+        if row == QuickRow::CheatList {
+            return self.cheat_list_input(action);
+        }
+        if row == QuickRow::AchievementList {
+            return self.achievement_list_input(action);
+        }
         let hidden = self.in_game_hidden();
         let hidden = &hidden[..];
         if row.binds() {
@@ -6461,6 +6773,14 @@ impl App {
             }
             QuickRow::States => self.open_states(),
             QuickRow::Screenshots => self.open_shots(),
+            QuickRow::Cheats => {
+                self.cheat_row = 0;
+                self.in_game_menu = Some(QuickRow::CheatList);
+            }
+            QuickRow::Achievements => {
+                self.achievement_row = 0;
+                self.in_game_menu = Some(QuickRow::AchievementList);
+            }
             QuickRow::Guide => self.open_guide(),
             QuickRow::ExitGame => self.eject(),
             _ => {
@@ -6470,6 +6790,214 @@ impl App {
                 }
             }
         }
+    }
+
+    fn cheat_list_input(&mut self, action: Action) {
+        let count = self.cheats.len();
+        if count == 0 {
+            match action {
+                Action::GbaDown(Btn::B) => self.in_game_menu = Some(QuickRow::Cheats),
+                Action::QuickMenu => self.tap_in_game_menu(None),
+                Action::Polaroids => self.double_tap_states(),
+                _ => {}
+            }
+            return;
+        }
+        match action {
+            Action::GbaDown(Btn::Up) => self.cheat_row = (self.cheat_row + count - 1) % count,
+            Action::GbaDown(Btn::Down) => self.cheat_row = (self.cheat_row + 1) % count,
+            Action::GbaDown(Btn::A | Btn::Left | Btn::Right) => {
+                let row = self.cheat_row.min(count - 1);
+                self.cheats[row].on = !self.cheats[row].on;
+                if let Some(cart) = self.seated_cart() {
+                    let (platform, stem) = (cart.platform, cart.stem.clone());
+                    if let Some(root) = self.root() {
+                        cheats::save(root, platform, &stem, &self.cheats);
+                    }
+                }
+                self.cheats_pending = Some(cheats::codes(&self.cheats));
+            }
+            Action::GbaDown(Btn::Y) => {
+                if cheats::disable_all(&mut self.cheats) > 0 {
+                    if let Some(cart) = self.seated_cart() {
+                        let (platform, stem) = (cart.platform, cart.stem.clone());
+                        if let Some(root) = self.root() {
+                            cheats::save(root, platform, &stem, &self.cheats);
+                        }
+                    }
+                    self.cheats_pending = Some(Vec::new());
+                }
+            }
+            Action::GbaDown(Btn::B) => self.in_game_menu = Some(QuickRow::Cheats),
+            Action::QuickMenu => self.tap_in_game_menu(None),
+            Action::Polaroids => self.double_tap_states(),
+            _ => {}
+        }
+    }
+
+    fn achievement_list_input(&mut self, action: Action) {
+        let count = self.achievement_rows.len();
+        match action {
+            Action::GbaDown(Btn::Up) if count > 0 => {
+                self.achievement_row = (self.achievement_row + count - 1) % count;
+            }
+            Action::GbaDown(Btn::Down) if count > 0 => {
+                self.achievement_row = (self.achievement_row + 1) % count;
+            }
+            Action::GbaDown(Btn::B) => self.in_game_menu = Some(QuickRow::Achievements),
+            Action::QuickMenu => self.tap_in_game_menu(None),
+            Action::Polaroids => self.double_tap_states(),
+            _ => {}
+        }
+    }
+
+    pub fn apex_snapshot(&self) -> &slot_store::ApexState {
+        &self.apex_snapshot
+    }
+
+    pub fn set_apex_snapshot(&mut self, state: slot_store::ApexState) {
+        let led_changed = self.apex_snapshot.led_mode != state.led_mode;
+        self.apex_snapshot = state;
+        if led_changed {
+            self.last_led = None;
+            let led = self.led_state();
+            self.set_led(led);
+        }
+    }
+
+    fn edit_apex_setting(&mut self, row: QuickRow, right: bool) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let mut s = slot_store::read_apex_state(&root);
+        match row {
+            QuickRow::ApexPerf => {
+                s.power_profile = match s.power_profile {
+                    slot_store::PowerProfile::MaxPerformance => slot_store::PowerProfile::Balanced,
+                    _ => slot_store::PowerProfile::MaxPerformance,
+                };
+            }
+            QuickRow::ApexHud => s.show_hud = !s.show_hud,
+            QuickRow::ApexSpeakerEq => {
+                let eqs = ["clarity", "warm", "flat"];
+                let idx = eqs.iter().position(|&v| v == s.speaker_eq).unwrap_or(0);
+                s.speaker_eq = eqs[if right { (idx + 1) % 3 } else { (idx + 2) % 3 }].to_string();
+            }
+            QuickRow::ApexVolumeBoost => {
+                let boosts = ["0db", "3db", "6db"];
+                let idx = boosts
+                    .iter()
+                    .position(|&v| v == s.volume_boost)
+                    .unwrap_or(0);
+                s.volume_boost =
+                    boosts[if right { (idx + 1) % 3 } else { (idx + 2) % 3 }].to_string();
+            }
+            QuickRow::ApexLed => s.led_mode = s.led_mode.step(right),
+            QuickRow::ApexLanguage => {
+                s.language = s.language.step(right);
+                self.cheat_faces.clear();
+                self.achievement_faces.clear();
+                self.achievement_val_faces.clear();
+            }
+            _ => return,
+        }
+        let _ = slot_store::write_apex_state(&root, &s);
+        self.apex_cache.invalidate();
+        let led_changed = self.apex_snapshot.led_mode != s.led_mode;
+        self.apex_snapshot = s;
+        if led_changed {
+            self.last_led = None;
+            let led = self.led_state();
+            self.set_led(led);
+        }
+    }
+
+    /// Temporarily dims the screen backlight during open-lid inactivity and restores it on wake.
+    pub fn set_auto_dim(&mut self, dimmed: bool) {
+        if self.auto_dimmed == dimmed {
+            return;
+        }
+        self.auto_dimmed = dimmed;
+        if let Some(power) = self.power.as_mut() {
+            let step = if dimmed { 1 } else { self.state.brightness + 1 };
+            power.set_backlight(step);
+        }
+    }
+
+    /// The cheats of the game just loaded, with the ones it left on.
+    pub fn set_cheats(&mut self, cheats: Vec<Cheat>) {
+        self.cheats = cheats;
+        self.cheat_row = 0;
+        self.cheat_faces.clear();
+    }
+
+    /// The codes the core is to run, when they have changed.
+    pub fn take_cheat_codes(&mut self) -> Option<Vec<String>> {
+        self.cheats_pending.take()
+    }
+
+    pub fn cheat_names(&self) -> Vec<&str> {
+        if self.cheats.is_empty() {
+            vec![slot_ui::i18n::tr(
+                self.apex_snapshot.language,
+                "No cheats for this game",
+            )]
+        } else {
+            self.cheats.iter().map(|c| c.name.as_str()).collect()
+        }
+    }
+
+    pub fn set_cheat_faces(&mut self, faces: Vec<[(TexId, u32, u32); 2]>) {
+        self.cheat_faces = faces;
+    }
+
+    pub fn has_cheat_faces(&self) -> bool {
+        !self.cheat_faces.is_empty()
+    }
+
+    pub fn set_achievement_rows(&mut self, rows: Vec<(String, String)>) {
+        self.achievement_rows = rows;
+        self.achievement_row = 0;
+        self.achievement_faces.clear();
+        self.achievement_val_faces.clear();
+    }
+
+    pub fn achievement_pairs(&self) -> Vec<(&str, &str)> {
+        if self.achievement_rows.is_empty() {
+            let es = self.apex_snapshot.language == slot_store::Language::Spanish;
+            vec![
+                (
+                    if es {
+                        "Cuenta no configurada"
+                    } else {
+                        "Account not configured"
+                    },
+                    "",
+                ),
+                (
+                    if es {
+                        "Abre Gamebit → Logros"
+                    } else {
+                        "Open Gamebit → Achievements"
+                    },
+                    "",
+                ),
+            ]
+        } else {
+            self.achievement_rows
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect()
+        }
+    }
+
+    pub fn set_achievement_faces(&mut self, faces: Vec<FacePair>, values: Vec<Option<FacePair>>) {
+        self.achievement_faces = faces;
+        self.achievement_val_faces = values;
+    }
+
+    pub fn has_achievement_faces(&self) -> bool {
+        !self.achievement_faces.is_empty()
     }
 
     fn tap_in_game_menu(&mut self, to: Option<QuickRow>) {
@@ -6520,6 +7048,7 @@ impl App {
                 self.set_update(Some(UpdateState::Notice(NetNotice::NoNetwork)));
             }
             QuickRow::DateTime => {
+                // Another frontend may have changed BaseOS's choice since.
                 self.phase = clock_screen(self.utc_secs(), &self.state, self.has_saved(), true);
             }
             QuickRow::About => self.phase = Phase::About,
@@ -6565,6 +7094,7 @@ impl App {
             QuickRow::RommDisconnect => {
                 self.romm_jobs.ask(RommJob::Disconnect(self.romm.clone()));
             }
+            QuickRow::RefreshRate => self.toggle_refresh_rate(),
             QuickRow::RommStatus | QuickRow::RommPairedServer => {}
             QuickRow::Screen
             | QuickRow::ScreenGeneral
@@ -6575,6 +7105,8 @@ impl App {
             | QuickRow::Shortcuts
             | QuickRow::General
             | QuickRow::System
+            | QuickRow::Apex
+            | QuickRow::PlayApex
             | QuickRow::Network
             | QuickRow::Romm
             | QuickRow::Wifi
@@ -6607,6 +7139,8 @@ impl App {
             | QuickRow::GbShader
             | QuickRow::GbcShader
             | QuickRow::GbPalette
+            | QuickRow::GbModel
+            | QuickRow::Model
             | QuickRow::Rumble
             | QuickRow::LeftStick
             | QuickRow::Theme
@@ -6624,6 +7158,16 @@ impl App {
             | QuickRow::UndoReset
             | QuickRow::States
             | QuickRow::Screenshots
+            | QuickRow::Cheats
+            | QuickRow::CheatList
+            | QuickRow::Achievements
+            | QuickRow::AchievementList
+            | QuickRow::ApexPerf
+            | QuickRow::ApexHud
+            | QuickRow::ApexSpeakerEq
+            | QuickRow::ApexVolumeBoost
+            | QuickRow::ApexLed
+            | QuickRow::ApexLanguage
             | QuickRow::Guide
             | QuickRow::Settings
             | QuickRow::ExitGame
@@ -6651,6 +7195,10 @@ impl App {
             | QuickRow::Scale
             | QuickRow::Stretch
             | QuickRow::Bezel
+            | QuickRow::Reflection
+            | QuickRow::GbaReflection
+            | QuickRow::GbReflection
+            | QuickRow::GbcReflection
             | QuickRow::ShelfPrev
             | QuickRow::ShelfNext
             | QuickRow::ShelfFavorite
@@ -6695,6 +7243,17 @@ impl App {
     }
 
     fn change_setting(&mut self, row: QuickRow, right: bool) {
+        if matches!(
+            row,
+            QuickRow::ApexPerf
+                | QuickRow::ApexHud
+                | QuickRow::ApexSpeakerEq
+                | QuickRow::ApexVolumeBoost
+                | QuickRow::ApexLed
+                | QuickRow::ApexLanguage
+        ) {
+            return self.edit_apex_setting(row, right);
+        }
         match row {
             QuickRow::RommProtocol => {
                 self.romm.protocol = match self.romm.protocol {
@@ -6707,22 +7266,27 @@ impl App {
                 self.romm.self_signed = !self.romm.self_signed;
                 return self.save_romm();
             }
+            QuickRow::Blending => {
+                return self.step_blending(
+                    self.playing_platform(),
+                    Blending::choices(self.core),
+                    right,
+                );
+            }
+            QuickRow::GbaBlending => {
+                return self.step_blending(Platform::Gba, &Blending::ALL, right)
+            }
+            QuickRow::GbBlending => return self.step_blending(Platform::Gb, &Blending::ALL, right),
+            QuickRow::GbcBlending => {
+                return self.step_blending(Platform::Gbc, &Blending::ALL, right)
+            }
             _ => {}
+        }
+        if row == QuickRow::RefreshRate {
+            return self.toggle_refresh_rate();
         }
         if row == QuickRow::WifiPower {
             return self.set_wifi_off(!self.state.wifi_off);
-        }
-        if row == QuickRow::Blending {
-            let to = self
-                .blending_in_play()
-                .step(Blending::choices(self.core), right);
-            match self.playing_platform().hardware() {
-                Platform::Gb => self.state.blending_gb = to,
-                Platform::Gbc => self.state.blending_gbc = to,
-                _ => self.state.blending_gba = to,
-            }
-            self.persist();
-            return;
         }
         if row == QuickRow::Overlay {
             self.cycle_overlay(self.playing_platform(), right);
@@ -6753,6 +7317,11 @@ impl App {
                 false => now.saturating_sub(1),
             };
             self.set_level(HudKind::BlueLight, to);
+            return;
+        }
+        if let QuickRow::GbModel | QuickRow::Model = row {
+            self.state.gb_model = self.state.gb_model.step(right);
+            self.persist();
             return;
         }
         if let QuickRow::Palette | QuickRow::GbPalette = row {
@@ -6878,6 +7447,7 @@ impl App {
                     return;
                 }
                 s.shader_gba = to;
+                self.core_options_pending();
             }
             QuickRow::GbShader => {
                 let to = s.shader_gb.step(&Shader::GB, right);
@@ -6885,6 +7455,7 @@ impl App {
                     return;
                 }
                 s.shader_gb = to;
+                self.core_options_pending();
             }
             QuickRow::GbcShader => {
                 let to = s.shader_gbc.step(&Shader::GB, right);
@@ -6892,21 +7463,16 @@ impl App {
                     return;
                 }
                 s.shader_gbc = to;
+                self.core_options_pending();
             }
+            QuickRow::GbaReflection => s.reflection_gba = !s.reflection_gba,
+            QuickRow::GbReflection => s.reflection_gb = !s.reflection_gb,
+            QuickRow::GbcReflection => s.reflection_gbc = !s.reflection_gbc,
             QuickRow::Rumble => s.rumble = !s.rumble,
             QuickRow::LeftStick => s.left_stick_dpad = !s.left_stick_dpad,
             QuickRow::ResumeInsert => s.resume_insert = !s.resume_insert,
             QuickRow::ResumePowerOn => s.resume_power_on = !s.resume_power_on,
             QuickRow::Rewind => s.rewind = !s.rewind,
-            QuickRow::GbaBlending => {
-                s.blending_gba = s.blending_gba.step(&Blending::ALL, right);
-            }
-            QuickRow::GbcBlending => {
-                s.blending_gbc = s.blending_gbc.step(&Blending::ALL, right);
-            }
-            QuickRow::GbBlending => {
-                s.blending_gb = s.blending_gb.step(&Blending::ALL, right);
-            }
             QuickRow::Theme => s.appearance = s.appearance.toggle(),
             QuickRow::BatteryDisplay => s.battery_display = s.battery_display.step(right),
             QuickRow::WallpaperTint => s.wallpaper_tint = s.wallpaper_tint.step(right),
@@ -6935,6 +7501,18 @@ impl App {
             | QuickRow::UndoReset
             | QuickRow::States
             | QuickRow::Screenshots
+            | QuickRow::Cheats
+            | QuickRow::CheatList
+            | QuickRow::Achievements
+            | QuickRow::AchievementList
+            | QuickRow::Apex
+            | QuickRow::PlayApex
+            | QuickRow::ApexPerf
+            | QuickRow::ApexHud
+            | QuickRow::ApexSpeakerEq
+            | QuickRow::ApexVolumeBoost
+            | QuickRow::ApexLed
+            | QuickRow::ApexLanguage
             | QuickRow::Guide
             | QuickRow::Settings
             | QuickRow::ExitGame
@@ -6944,6 +7522,8 @@ impl App {
             | QuickRow::ColourCorrection
             | QuickRow::Palette
             | QuickRow::GbPalette
+            | QuickRow::GbModel
+            | QuickRow::Model
             | QuickRow::ScreenGba
             | QuickRow::ScreenGbc
             | QuickRow::ScreenGb
@@ -6959,10 +7539,14 @@ impl App {
             | QuickRow::GbcScale
             | QuickRow::GbStretch
             | QuickRow::GbcStretch
+            | QuickRow::GbaBlending
+            | QuickRow::GbBlending
+            | QuickRow::GbcBlending
             | QuickRow::Blending
             | QuickRow::Scale
             | QuickRow::Stretch
             | QuickRow::Bezel
+            | QuickRow::Reflection
             | QuickRow::General
             | QuickRow::System
             | QuickRow::ShelfPrev
@@ -7025,6 +7609,7 @@ impl App {
             | QuickRow::RommStatus
             | QuickRow::RommPairedServer
             | QuickRow::RommDisconnect
+            | QuickRow::RefreshRate
             | QuickRow::Nickname
             | QuickRow::Server => return,
             #[cfg(feature = "nds")]
@@ -7036,6 +7621,13 @@ impl App {
     pub fn apply_at(&mut self, action: Action, now: Millis) {
         self.clock = now as f64;
         self.apply(action);
+    }
+
+    /// Ask the core again for its palette and colour correction, which Authentic turns to
+    /// neutral and back.
+    fn core_options_pending(&mut self) {
+        self.palette_pending = Some(self.state.gb_colors());
+        self.colour_pending = Some(self.colour_correction());
     }
 
     fn step_shader(&mut self, right: bool) {
@@ -7058,7 +7650,9 @@ impl App {
             Shader::Dot => Toast::ShaderDot,
             Shader::Simpletex => Toast::ShaderSimpletex,
             Shader::Shimmerless => Toast::ShaderShimmerless,
+            Shader::Authentic => Toast::ShaderAuthentic,
         };
+        self.core_options_pending();
         self.persist();
         self.hud.toast(said, self.now());
     }
@@ -7085,7 +7679,19 @@ impl App {
             return true;
         }
         if let Action::PaletteNext | Action::PalettePrev = action {
-            if self.palette_live && matches!(self.phase, Phase::Playing { .. }) {
+            let playing = matches!(self.phase, Phase::Playing { .. });
+            if playing && self.authentic(Platform::Gb) && self.playing_platform() == Platform::Gb {
+                self.state.gb_model = self.state.gb_model.step(action == Action::PaletteNext);
+                self.persist();
+                let said = match self.state.gb_model {
+                    GbModel::Dmg => Toast::ModelGameBoy,
+                    GbModel::Pocket => Toast::ModelPocket,
+                    GbModel::Light => Toast::ModelLight,
+                };
+                self.hud.toast(said, self.now());
+                return true;
+            }
+            if self.palette_live && playing {
                 let to = match action {
                     Action::PalettePrev => self.state.gb_colors().prev(),
                     _ => self.state.gb_colors().next(),
@@ -7098,6 +7704,9 @@ impl App {
             return true;
         }
         if action == Action::ColourCorrectionToggle {
+            if self.authentic(self.playing_platform()) {
+                return true;
+            }
             let row = match self.playing_platform() {
                 Platform::Gba | Platform::Gbav => QuickRow::GbaColourCorrection,
                 #[cfg(feature = "nds")]
@@ -7323,6 +7932,9 @@ impl App {
 
     pub fn update(&mut self, dt: f32) {
         self.clock += dt as f64 * 1000.0;
+        for (_, shelf) in &mut self.shelves {
+            shelf.fade_glints(dt);
+        }
         if std::mem::take(&mut self.kid_toast_due) {
             self.hud.toast(Toast::KidUnlocked, self.now());
         }
@@ -7789,13 +8401,21 @@ impl App {
     }
 
     pub fn led_state(&self) -> LedState {
+        let night_off = self.apex_snapshot.led_mode == slot_store::LedMode::NightOff;
         let Some(b) = self.battery else {
-            return LedState::Running;
+            return if night_off {
+                LedState::Off
+            } else {
+                LedState::Running
+            };
         };
         match b.charge {
+            Charge::Charging if night_off => LedState::Off,
             Charge::Charging => LedState::Charging,
+            Charge::Full if night_off => LedState::Off,
             Charge::Full => LedState::Charged,
             _ if b.percent <= BATTERY_LOW => LedState::Low,
+            _ if night_off => LedState::Off,
             _ => LedState::Running,
         }
     }
@@ -8585,6 +9205,9 @@ impl App {
                     if self.wifi_up() {
                         slot_ui::draw_wifi_icon(self.canvas(), self.gauge(), self.wifi_face(), out);
                     }
+                    if let Some(icon) = self.achievement_sync {
+                        slot_ui::draw_footer_sync(self.canvas(), self.shelf_clock, icon, out);
+                    }
                     self.draw_kid_icon(out);
                 }
                 if let Some(picker) = self.core_picker_shown() {
@@ -8700,34 +9323,60 @@ impl App {
         {
             let hidden = self.in_game_hidden();
             let bound = self.bound_faces();
-            QuickMenu {
-                row,
-                bound: Some(&bound),
-                description: self.description(row),
-                hidden: &hidden,
-                values: QuickRow::ALL.map(|r| self.quick_value(r)),
-                clock: None,
-                wallpaper: None,
-                networks: None,
-                romm: [None; 4],
-                kid_shelf: None,
-                nickname: None,
-                faces: self.quick_menu_faces.as_ref(),
-                ground: None,
-                palette: self.quick_palette_faces,
-                gba_bezel: None,
-                gb_bezel: None,
-                gbc_bezel: None,
-                bezel: self.quick_bezel_faces[bezel_slot(self.playing_platform())],
-                gba_overlay: None,
-                gb_overlay: None,
-                gbc_overlay: None,
-                overlay: self.quick_overlay_faces[overlay_slot(self.playing_platform())],
-                over_game: true,
-                footer_top: self.canvas().h - MOUTH_H + self.menu_footer_offset(),
-                canvas: self.canvas(),
+            let footer_top = self.canvas().h - MOUTH_H + self.menu_footer_offset();
+            if row == QuickRow::CheatList {
+                let on: Vec<bool> = self.cheats.iter().map(|c| c.on).collect();
+                slot_ui::CheatPage {
+                    selected: self.cheat_row,
+                    on: &on,
+                    names: &self.cheat_faces,
+                    values: &[],
+                    faces: self.quick_menu_faces.as_ref(),
+                    footer_top,
+                    canvas: self.canvas(),
+                }
+                .draw(out);
+            } else if row == QuickRow::AchievementList {
+                slot_ui::CheatPage {
+                    selected: self.achievement_row,
+                    on: &[],
+                    names: &self.achievement_faces,
+                    values: &self.achievement_val_faces,
+                    faces: self.quick_menu_faces.as_ref(),
+                    footer_top,
+                    canvas: self.canvas(),
+                }
+                .draw(out);
+            } else {
+                QuickMenu {
+                    row,
+                    bound: Some(&bound),
+                    description: self.description(row),
+                    hidden: &hidden,
+                    values: QuickRow::ALL.map(|r| self.quick_value(r)),
+                    clock: None,
+                    wallpaper: None,
+                    networks: None,
+                    romm: [None; 4],
+                    kid_shelf: None,
+                    nickname: None,
+                    gba_overlay: None,
+                    gb_overlay: None,
+                    gbc_overlay: None,
+                    overlay: self.quick_overlay_faces[overlay_slot(self.playing_platform())],
+                    faces: self.quick_menu_faces.as_ref(),
+                    ground: None,
+                    palette: self.quick_palette_faces,
+                    gba_bezel: None,
+                    gb_bezel: None,
+                    gbc_bezel: None,
+                    bezel: self.quick_bezel_faces[bezel_slot(self.playing_platform())],
+                    over_game: true,
+                    footer_top,
+                    canvas: self.canvas(),
+                }
+                .draw(out);
             }
-            .draw(out);
             if row.page() != QuickRow::PLAY_SCREEN && !self.two_panels {
                 slot_ui::draw_corners(
                     self.canvas(),
@@ -8944,8 +9593,10 @@ impl App {
             false => back,
         };
         self.draw_side_legend(left, false, y, out);
-        let right = if row.opens() { open } else { change };
-        self.draw_side_legend(right, true, y, out);
+        if !(row.read_only() || (row == QuickRow::CheatList && self.cheats.is_empty())) {
+            let right = if row.opens() { open } else { change };
+            self.draw_side_legend(right, true, y, out);
+        }
     }
 
     fn draw_clock_legends(&self, picker: &ClockPicker, from_menu: bool, out: &mut Vec<Draw>) {
@@ -10448,7 +11099,7 @@ impl App {
         &self,
         board: Placed,
         seats: Seats,
-        pair: [Core; 2],
+        row: &[Core],
         sockets: &[TexId],
         chip: Chip,
         faces: &[TexId],
@@ -10457,11 +11108,13 @@ impl App {
         out: &mut Vec<Draw>,
     ) {
         let zoom = seats.zoom(board);
-        for (place, core) in pair.into_iter().enumerate() {
+        // A row shorter than the board's sockets sits in the middle ones.
+        let first = seats.socket_u.len().saturating_sub(row.len()) / 2;
+        for (place, core) in row.iter().enumerate() {
             let Some(tex) = sockets.get(core.index()).copied() else {
                 continue;
             };
-            let (x, y) = seats.at(board, seats.socket_u[place], seats.socket_v);
+            let (x, y) = seats.at(board, seats.socket_u[first + place], seats.socket_v);
             out.push(Draw::Tex {
                 x: x.round(),
                 y: y.round(),
@@ -10471,7 +11124,7 @@ impl App {
                 alpha: 1.0,
             });
         }
-        let u = seats.chip_u[0] + (seats.chip_u[1] - seats.chip_u[0]) * chip.across;
+        let u = seats.chip_u_at(first as f32 + chip.across);
         if chip.lift > 0.0 {
             if let Some(tex) = self.core_chip_shadow_face {
                 let (du, dv) = seats.shadow_uv;
@@ -10558,7 +11211,7 @@ impl App {
             self.draw_board_chip(
                 board,
                 seats(shell),
-                picker.pair(),
+                picker.row(),
                 sockets,
                 picker.chip(now),
                 chips,
@@ -10831,7 +11484,14 @@ impl App {
             Phase::Playing { cart } | Phase::Inserting { cart, .. } => std::mem::take(cart),
             _ => return,
         };
-        self.end_link();
+        if self.link_active() || self.starting.is_some() {
+            self.end_link();
+        } else {
+            self.clear_link_state();
+            if self.state.wifi_off {
+                self.wifi_send(crate::wifi::Cmd::PowerOff);
+            }
+        }
         self.close_game_menu();
         self.flush_eject(&cart);
         self.pending = None;
@@ -10977,8 +11637,13 @@ impl App {
             Some(cart) => Phase::Playing { cart },
             None => Phase::Shelf,
         };
-        if let Some(power) = &mut self.power {
+        let refresh_lost = self.power.as_mut().is_some_and(|power| {
             power.on_open();
+            power.supports_high_refresh() && !power.high_refresh_enabled()
+        });
+        if self.state.high_refresh && refresh_lost {
+            self.state.high_refresh = false;
+            self.persist();
         }
     }
 
@@ -11000,7 +11665,11 @@ impl App {
     }
 
     fn hold_power(&mut self) {
-        self.flush_resume();
+        if self.link_active() {
+            self.end_link();
+        } else {
+            self.flush_resume();
+        }
         self.begin_power_off();
     }
 
@@ -11035,7 +11704,7 @@ impl App {
         let seat =
             slot_store::core_for_platform(&root, &cart.stem, cart.platform, self.state.gb_core);
         let now = self.now();
-        let mut picker = CorePicker::open(Core::pair(cart.platform), seat, now);
+        let mut picker = CorePicker::open(Core::row(cart.platform), seat, now);
         if self.core_faces_ready() {
             picker.start(now);
         }
@@ -11081,24 +11750,40 @@ impl App {
             self.hud.toast(Toast::NoWifi, self.now());
             return;
         }
-        if self.core == Core::Gambatte {
-            self.hud.toast(Toast::NeedsMgba, self.now());
-            return;
-        }
-        if self.core == Core::Mgba {
-            let wireless = self
-                .seated()
-                .is_some_and(|stem| self.link_mode(stem).0 == LinkKind::Wireless);
-            if wireless {
-                self.hud.toast(Toast::NeedsGpsp, self.now());
+        let wireless = || {
+            self.seated()
+                .is_some_and(|stem| self.link_mode(stem).0 == LinkKind::Wireless)
+        };
+        match self.core {
+            Core::Gambatte => {
+                self.hud.toast(Toast::NeedsMgba, self.now());
                 return;
             }
-            self.link_hardware = LinkKind::Cable;
-            self.radio_down();
-            self.radio.ask(RadioJob::Warm);
-            self.learn_game();
-            self.game_menu = Some(GameMenu::Pick(self.last_role));
-            return;
+            Core::Armgba => {
+                let refused = match self.platform {
+                    Platform::Gba if self.wireless_only() => Some(Toast::NeedsGpsp),
+                    Platform::Gba => None,
+                    Platform::Gb | Platform::Gbc => Some(Toast::NeedsMgba),
+                    Platform::Gbav => Some(Toast::NoLink),
+                    #[cfg(feature = "nds")]
+                    Platform::Nds => Some(Toast::NoLink),
+                };
+                match refused {
+                    Some(toast) => self.hud.toast(toast, self.now()),
+                    None => self.open_cable_menu(),
+                }
+                return;
+            }
+            Core::Mgba => {
+                match wireless() {
+                    true => self.hud.toast(Toast::NeedsGpsp, self.now()),
+                    false => self.open_cable_menu(),
+                }
+                return;
+            }
+            Core::Gpsp => {}
+            #[cfg(feature = "nds")]
+            Core::Dsperate => {}
         }
         if self.platform != Platform::Gba {
             self.hud.toast(Toast::NoLink, self.now());
@@ -11124,6 +11809,23 @@ impl App {
         self.radio.ask(RadioJob::Warm);
         self.learn_game();
         self.game_menu = Some(GameMenu::Pick(self.last_role));
+    }
+
+    fn open_cable_menu(&mut self) {
+        self.link_hardware = LinkKind::Cable;
+        self.radio_down();
+        self.radio.ask(RadioJob::Warm);
+        self.learn_game();
+        self.game_menu = Some(GameMenu::Pick(self.last_role));
+    }
+
+    /// Whether the seated game links only over the Wireless Adapter, which only gpSP carries.
+    fn wireless_only(&self) -> bool {
+        self.seated()
+            .and_then(|stem| self.auto_link(stem))
+            .is_some_and(|(cart, auto)| {
+                auto == LinkKind::Wireless && !link_dual(&cart.code, &cart.title)
+            })
     }
 
     fn game_menu_shortcut(&mut self) {
@@ -11305,6 +12007,16 @@ impl App {
     }
 
     fn wifi_wanted(&self) -> bool {
+        if self.seated_cart().is_some() {
+            // A game keeps a connection it already has, so RetroAchievements stay online, but
+            // never starts one: a scan while playing can stall frames.
+            return self.wifi_held
+                && self.wifi_up()
+                && !matches!(self.phase, Phase::Doze { .. })
+                && !self.link_active()
+                && !self.shutting_down()
+                && !self.state.wifi_off;
+        }
         matches!(
             self.phase,
             Phase::Shelf
@@ -14507,7 +15219,7 @@ impl App {
                 "Plug in before updating BaseOS. A installs anyway.".into(),
             ),
             UpdateState::UpToDate => (
-                "slot is up to date".into(),
+                "slotty is up to date".into(),
                 format!("{running} is the latest version."),
             ),
             UpdateState::CheckFailed => (
@@ -14609,7 +15321,7 @@ impl App {
         self.hold_wifi();
         self.update_jobs.ask(UpdateJob::Install(r.clone()));
         self.update_busy = true;
-        let mut picker = CorePicker::open(Core::pair(Platform::Gba), Core::Mgba, self.now());
+        let mut picker = CorePicker::open(&[Core::Mgba, Core::Gpsp], Core::Mgba, self.now());
         picker.start(self.now());
         self.update_picker = Some(picker);
         self.update_seat_at = None;
@@ -14938,8 +15650,8 @@ impl App {
         if let Some(picker) = &self.update_picker {
             self.draw_board_chip(
                 board,
-                GBA_SEATS,
-                picker.pair(),
+                UPDATE_SEATS,
+                picker.row(),
                 &self.update_sockets,
                 picker.chip(self.now()),
                 &self.update_chips,
@@ -15171,31 +15883,37 @@ impl App {
         let since = self.working_role(role.client_id()).1;
         let loaded = self.link_loaded.unwrap_or("auto");
         let switching = self.link_core.is_some_and(|c| c != self.core);
-        if self.link_core.unwrap_or(self.core) == Core::Mgba {
-            let player = role.client_id() as u8;
-            if self.link_player == Some(player) && !switching {
-                return self.begin_role(role, join, since);
+        match self.link_core.unwrap_or(self.core) {
+            Core::Armgba if !switching => return self.begin_role(role, join, since),
+            Core::Mgba => {
+                let player = role.client_id() as u8;
+                if self.link_player == Some(player) && !switching {
+                    return self.begin_role(role, join, since);
+                }
+                if self.snapshot.as_ref().is_some_and(|s| !s.resume_trusted()) {
+                    return self.refuse_join(join);
+                }
+                self.link_player = Some(player);
+                self.link_reload = Some((stem.clone(), loaded));
+                self.reload = Some(Reload {
+                    stem,
+                    role,
+                    cancelled: false,
+                    from: self.link_hardware,
+                    from_serial: loaded,
+                    fallback: false,
+                    join,
+                });
+                self.game_menu = Some(GameMenu::Working {
+                    role,
+                    step: LinkStep::Radio,
+                    since,
+                });
+                return;
             }
-            if self.snapshot.as_ref().is_some_and(|s| !s.resume_trusted()) {
-                return self.refuse_join(join);
-            }
-            self.link_player = Some(player);
-            self.link_reload = Some((stem.clone(), loaded));
-            self.reload = Some(Reload {
-                stem,
-                role,
-                cancelled: false,
-                from: self.link_hardware,
-                from_serial: loaded,
-                fallback: false,
-                join,
-            });
-            self.game_menu = Some(GameMenu::Working {
-                role,
-                step: LinkStep::Radio,
-                since,
-            });
-            return;
+            Core::Armgba | Core::Gpsp | Core::Gambatte => {}
+            #[cfg(feature = "nds")]
+            Core::Dsperate => {}
         }
         let (_, serial) = self.link_mode(&stem);
         if serial == loaded && !switching {
@@ -15285,6 +16003,9 @@ impl App {
     }
 
     fn poll_link(&mut self) {
+        if self.shutting_down() {
+            return;
+        }
         let Some(mut starting) = self.starting.take() else {
             return;
         };
@@ -15349,8 +16070,25 @@ impl App {
         ) else {
             return;
         };
+        let was =
+            slot_store::core_for_platform(&root, &cart.stem, cart.platform, self.state.gb_core);
         if let Err(e) = slot_store::write_selected_core(&root, cart.platform, &cart.stem, core) {
             eprintln!("slot: core: could not write selected_core.txt: {e}");
+            return;
+        }
+        if was == core {
+            return;
+        }
+        let stamp = format_stamp(self.wall_secs());
+        match persist::retire_resume_older_than_sav(&root, cart.platform, core, &cart.stem, &stamp)
+        {
+            Ok(Some(to)) => eprintln!(
+                "slot: core: the save is newer than the {} resume, moved it to {}",
+                core.as_str(),
+                to.display()
+            ),
+            Ok(None) => {}
+            Err(e) => eprintln!("slot: core: could not move the resume aside: {e}"),
         }
     }
 
@@ -15380,6 +16118,10 @@ impl App {
         if matches!(b.charge, Charge::Charging | Charge::Full) {
             return;
         }
+        eprintln!(
+            "slot: power: critical battery ({}%), flushing emergency save",
+            b.percent
+        );
         self.flush_resume();
         self.begin_power_off();
     }
@@ -16214,6 +16956,7 @@ fn shader_value(shader: Shader) -> QuickValue {
         Shader::Dot => QuickValue::Dot,
         Shader::Simpletex => QuickValue::Simpletex,
         Shader::Shimmerless => QuickValue::Shimmerless,
+        Shader::Authentic => QuickValue::Authentic,
     }
 }
 
@@ -16276,7 +17019,7 @@ fn stamps_of(ring: &StateRing) -> Vec<String> {
 
 fn free_stamp(taken: &[String], now: i64) -> String {
     let newest = taken.iter().filter_map(|s| parse_stamp(s)).max();
-    let mut secs = newest.map_or(now, |n| now.max(n + 1));
+    let mut secs = newest.map_or(now, |n| now.max(n.saturating_add(1)));
     let mut stamp = format_stamp(secs);
     while taken.contains(&stamp) {
         secs += 1;
@@ -16301,6 +17044,69 @@ pub fn overlay_slot(platform: Platform) -> usize {
         Platform::Gbc => 2,
         #[cfg(feature = "nds")]
         Platform::Nds => 3,
+    }
+}
+
+#[cfg(test)]
+mod network_time_tests {
+    use super::*;
+    #[test]
+    fn backward_clock_correction_does_not_evict_the_new_snapshot() {
+        let d = tempfile::tempdir().unwrap();
+        let ring = StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Example");
+        let now = 1_800_000_000;
+        for n in 0..RING_MAX {
+            ring.push(&[n as u8], &[], &format_stamp(now + n as i64))
+                .unwrap();
+        }
+        let stamp = free_stamp(&stamps_of(&ring), now - 3600);
+        ring.push(b"latest", &[], &stamp).unwrap();
+        assert_eq!(ring.list().unwrap()[0].stamp, stamp);
+        assert_eq!(ring.read(&stamp).unwrap().0, b"latest");
+        assert_eq!(ring.list().unwrap().len(), RING_MAX);
+    }
+}
+
+#[cfg(test)]
+mod seal_tests {
+    use super::*;
+
+    #[test]
+    fn a_cart_sealed_out_of_sight_has_no_glint_when_you_reach_it() {
+        let carts = (0..40)
+            .map(|i| Cart {
+                tags: Vec::new(),
+                platform: Platform::Gba,
+                stem: format!("G{i:04}"),
+                rom: format!("/x/G{i:04}.gba").into(),
+                label: None,
+                title: String::new(),
+                code: String::new(),
+                shell: None,
+                sealed: false,
+            })
+            .collect();
+        let mut app = App::new(carts);
+        let frames: Vec<TexId> = (0..slot_ui::GLINT_FRAMES)
+            .map(|i| TexId::from_raw(100 + i))
+            .collect();
+        app.set_glint_faces(frames.clone());
+        let glints = |app: &App| {
+            let mut out = Vec::new();
+            app.draw(&mut out);
+            out.iter()
+                .filter(|d| matches!(d, Draw::Tex { tex, .. } if frames.contains(tex)))
+                .count()
+        };
+        app.seal(&HashSet::from(["/x/G0020.gba".into()]), true);
+        // Straight there, with no time passing, so a glint would still be playing.
+        app.shelf_mut().select(20);
+        assert_eq!(glints(&app), 0);
+        app.seal(
+            &HashSet::from(["/x/G0020.gba".into(), "/x/G0021.gba".into()]),
+            true,
+        );
+        assert_eq!(glints(&app), 1, "a cart sealed in view does glint");
     }
 }
 

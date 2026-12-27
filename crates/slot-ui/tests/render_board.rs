@@ -14,6 +14,7 @@ fn render_board() {
         code: "BPEE".into(),
         shell: None,
         title: "POKEMON EMER".into(),
+        sealed: false,
         tags: Vec::new(),
     });
     let f = std::fs::File::create(&out).unwrap();

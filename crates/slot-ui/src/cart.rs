@@ -141,6 +141,21 @@ pub fn gb_shell_of(cart: &Cart) -> Option<GbShell> {
     }
 }
 
+/// Where a cart's seal sits, as fractions of its box, like [`label_rect`].
+pub fn seal_rect(shell: Option<GbShell>) -> (f32, f32, f32, f32) {
+    let s = spec(match shell {
+        None => Shape::Gba,
+        Some(shell) => Shape::Gb(shell),
+    });
+    let (x, y) = crate::seal::seal_origin(s.label);
+    (
+        x as f32 / s.w as f32,
+        y as f32 / s.h as f32,
+        crate::seal::SEAL_W as f32 / s.w as f32,
+        crate::seal::SEAL_H as f32 / s.h as f32,
+    )
+}
+
 pub fn label_rect(shell: Option<GbShell>) -> (f32, f32, f32, f32) {
     let s = spec(match shell {
         None => Shape::Gba,
@@ -360,6 +375,9 @@ fn handwritten(s: &Spec, cart: &Cart) -> Option<CartFace> {
     }
     let (mut face, written) = hand_parts(s, cart)?;
     paste_ink(s, &mut face, written.colour, &written.ink);
+    if cart.sealed {
+        crate::seal::paste_seal(&mut face, s.label);
+    }
     clip_to_silhouette(s, &mut face);
     Some(face)
 }
@@ -387,6 +405,9 @@ pub fn hand_reveal(cart: &Cart, frames: u32) -> Option<HandReveal> {
         return None;
     }
     let (mut blank, written) = hand_parts(&s, cart)?;
+    if cart.sealed {
+        crate::seal::paste_seal(&mut blank, s.label);
+    }
     clip_to_silhouette(&s, &mut blank);
     let frames = crate::hand::reveal(&written, frames)
         .into_iter()
@@ -419,6 +440,9 @@ pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
         }
     };
     paste_label(&s, &mut face, &label);
+    if cart.sealed {
+        crate::seal::paste_seal(&mut face, s.label);
+    }
     clip_to_silhouette(&s, &mut face);
     face
 }

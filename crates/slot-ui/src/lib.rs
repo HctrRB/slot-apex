@@ -19,6 +19,7 @@ mod edit_text;
 mod footer;
 mod guide;
 mod hud;
+pub mod i18n;
 mod icon;
 mod keyboard;
 mod link_art;
@@ -30,6 +31,7 @@ mod quick_menu;
 mod rebuild;
 mod receipt;
 mod refusal;
+mod seal;
 mod shelf;
 mod shell;
 mod shot_viewer;
@@ -49,9 +51,10 @@ mod toast;
 
 pub use art::decode as decode_png;
 pub use backdrop::{
-    bezel_face, blur_background, blur_background_at, default_background, default_background_at,
-    default_game_bezel_face, draw_backdrop, draw_ground, game_bezel_face, reference_ground_covers,
-    wallpaper_face, BezelArt, SLOT_BLUR_WALLPAPER_PNG, SLOT_WALLPAPER_PNG,
+    bezel_face, blur_background, blur_background_at, cast_screen_shadow, clear_glass_reflection,
+    default_background, default_background_at, default_game_bezel_face, draw_backdrop, draw_ground,
+    game_bezel_face, reference_ground_covers, wallpaper_face, BezelArt, SLOT_BLUR_WALLPAPER_PNG,
+    SLOT_WALLPAPER_PNG,
 };
 pub use barcode::{code39, CODE39_NARROW, CODE39_WIDE};
 pub use battery::{draw_gauge, Gauge, BOLT_PX, GAUGE_H, GAUGE_W, WALL};
@@ -68,15 +71,15 @@ pub use board::{
     socket_face, socket_face_text, update_cart_face, Placed, Seats, BOARD_H, BOARD_W, BOARD_Y,
     CHIP_H, CHIP_TIP, CHIP_U, CHIP_V, CHIP_W, FINGERS, FINGER_H, FINGER_Y, GBA_SEATS, HOP_LIFT,
     LID_TURN, ROM_H, ROM_W, ROM_X, ROM_Y, SHADOW_H, SHADOW_W, SLIDE_SHARE, SLIDE_UP, SOCKET_H,
-    SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
+    SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD, UPDATE_SEATS,
 };
 pub use cart::{
     bare_face, cart_backing, cart_box, cart_face, cart_face_with, cart_interior, cart_shadow,
     clean_label, folder_gb_shell, gb_cart_shadow, gb_shell_of, hand_reveal, is_clear, label_colour,
-    label_panel, label_size, label_tags, label_text, neutral_shell, seated_box, shelf_shape,
-    shows_interior, text_label, writes_by_hand, CartFace, HandReveal, CART_H, CART_W, GBC_LABEL_H,
-    GBC_LABEL_W, GBC_LABEL_X, GBC_LABEL_Y, GB_CART_H, GB_CART_W, GB_LABEL_H, GB_LABEL_W,
-    GB_LABEL_X, GB_LABEL_Y, LABEL_H, LABEL_W, LABEL_WELL, LABEL_X, LABEL_Y,
+    label_panel, label_size, label_tags, label_text, neutral_shell, seal_rect, seated_box,
+    shelf_shape, shows_interior, text_label, writes_by_hand, CartFace, HandReveal, CART_H, CART_W,
+    GBC_LABEL_H, GBC_LABEL_W, GBC_LABEL_X, GBC_LABEL_Y, GB_CART_H, GB_CART_W, GB_LABEL_H,
+    GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y, LABEL_H, LABEL_W, LABEL_WELL, LABEL_X, LABEL_Y,
 };
 #[cfg(feature = "nds")]
 pub use cart::{DS_LABEL_H, DS_LABEL_W, DS_LABEL_X, DS_LABEL_Y};
@@ -88,8 +91,8 @@ pub use clock::{
 pub use draw::{Canvas, Draw, TexId, OUT_H, OUT_W};
 pub use edit_text::{heading_text_face, stack_name_face};
 pub use footer::{
-    draw_corners, draw_footer, draw_kid_icon, draw_wifi_icon, footer_y, kid_icon_by_clock, Printed,
-    FOOTER_Y, KID_ICON_PX,
+    draw_corners, draw_footer, draw_footer_sync, draw_kid_icon, draw_wifi_icon, footer_y,
+    kid_icon_by_clock, sync_icon_face, Printed, SyncIndicator, FOOTER_Y, KID_ICON_PX, SYNC_PX,
 };
 pub use guide::{
     cell, fitting_zoom, guide_help_face, mono_font, page_box, Guide, GuideGlyphs, GuideView,
@@ -99,7 +102,9 @@ pub use hud::{
     badge_at, ff_badge, footer_ink, FfState, Hud, HudKind, LinkBadge, Millis, ALARM_BAND_H,
     HUD_ICON_PX, HUD_INK, HUD_MS, LINK_HOST_INK, LINK_JOIN_INK, PLATE_H,
 };
-pub use icon::{badge_face, heart_face, icon_box, icon_face, warm_fonts, Badge, Icon};
+pub use icon::{
+    achievement_icon_face, badge_face, heart_face, icon_box, icon_face, warm_fonts, Badge, Icon,
+};
 pub use keyboard::{
     draw_keyboard, draw_keyboard_legends, key_rect, keyboard_cap_faces, keyboard_faces,
     keyboard_help_columns, keyboard_help_face, keyboard_text_face, Cap, KeyTex, Keyboard,
@@ -126,18 +131,20 @@ pub use polaroids::{
 };
 pub use power_menu::{heading_face, menu_detail_face, menu_face, PowerChoice, MENU_PAD};
 pub use quick_menu::{
-    add_legend, clock_legend_faces, core_button_legends, delete_legends, draw_menu_ground,
-    fetch_choice_legends, fetch_legends, fetch_skip_legend, link_button_legends,
-    picking_legend_faces, print_stop_legend, prompt_legends, quick_description_face,
-    quick_label_face, quick_legend_faces, quick_placeholder_face, quick_pointer_face,
-    quick_row_top, quick_row_top_at, quick_scroll, quick_value_face, quick_warning_value_face,
-    quick_window, repair_legends, small_prompt_legends, studio_legend, update_legends,
-    visible_rows, MenuGround, QuickMenu, QuickMenuFaces, QuickRow, QuickScroll, QuickValue,
-    StudioGlyph, QUICK_EDGE, QUICK_LABEL_X, QUICK_PITCH, QUICK_VISIBLE,
+    add_legend, cheat_name_face, clock_legend_faces, core_button_legends, delete_legends,
+    draw_menu_ground, fetch_choice_legends, fetch_legends, fetch_skip_legend, link_button_legends,
+    list_line_face, picking_legend_faces, print_stop_legend, prompt_legends,
+    quick_description_face, quick_label_face, quick_label_face_lang, quick_legend_faces,
+    quick_legend_faces_lang, quick_placeholder_face, quick_pointer_face, quick_row_top,
+    quick_row_top_at, quick_scroll, quick_value_face, quick_warning_value_face, quick_window,
+    repair_legends, small_prompt_legends, studio_legend, update_legends, visible_rows, CheatPage,
+    MenuGround, QuickMenu, QuickMenuFaces, QuickRow, QuickScroll, QuickValue, StudioGlyph,
+    QUICK_EDGE, QUICK_LABEL_X, QUICK_PITCH, QUICK_VISIBLE,
 };
 pub use rebuild::{headline_face, rebuild_count_face, rebuild_title_face, RebuildScreen};
 pub use receipt::{receipt_blank, receipt_face, ReceiptText};
 pub use refusal::Refusal;
+pub use seal::{glint_faces, GLINT_FRAMES, SEAL_H, SEAL_W};
 pub use shelf::{
     box_size, foot_y, repeat_gap, rest_y, turn_about, Shelf, HEART_INK, HEART_SCALE,
     REPEAT_DELAY_MS,

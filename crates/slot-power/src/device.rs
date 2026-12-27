@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::refresh::PanelRefresh;
 use crate::{Battery, Charge, LedState, Platform, RepairResult};
 
 const TOP_STEP: u32 = 10;
@@ -94,6 +95,7 @@ enum Backlight {
 enum Led {
     Multi(PathBuf),
     Mono { dir: PathBuf, max: u32 },
+    AxpBattery(PathBuf),
 }
 
 pub struct DevicePlatform {
@@ -106,13 +108,20 @@ pub struct DevicePlatform {
     rtc: Option<PathBuf>,
     motor: Option<Motor>,
     led: Option<Led>,
+    refresh: Option<PanelRefresh>,
     sleep_command: Option<PathBuf>,
     sleeping: Option<Child>,
 }
 
 impl DevicePlatform {
     pub fn new(root: PathBuf) -> Self {
-        let platform = DevicePlatform::probe(Path::new("/sys"), root);
+        let exported = std::env::var("BASEOS_TARGET").ok();
+        let release = fs::read_to_string("/etc/baseos-release").unwrap_or_default();
+        let platform = DevicePlatform::probe(
+            Path::new("/sys"),
+            root,
+            device_target(exported.as_deref(), &release),
+        );
         match std::env::var_os("DSOS_SLEEP") {
             Some(cmd) if !cmd.is_empty() => platform.with_sleep(PathBuf::from(cmd)),
             _ => platform,
@@ -129,7 +138,7 @@ impl DevicePlatform {
         self
     }
 
-    pub fn probe(sysfs: &Path, root: PathBuf) -> Self {
+    pub fn probe(sysfs: &Path, root: PathBuf, target: Option<&str>) -> Self {
         let class: Vec<(PathBuf, u32)> = all_dirs(&sysfs.join("class/backlight"))
             .into_iter()
             .filter(|d| d.join("brightness").is_file())
@@ -164,6 +173,17 @@ impl DevicePlatform {
                 let max = read_number(&dir.join("max_brightness")).unwrap_or(255);
                 Led::Mono { dir, max }
             }
+        })
+        .or_else(|| {
+            battery
+                .as_ref()
+                .filter(|d| d.join("work_led").is_file())
+                .cloned()
+                .or_else(|| {
+                    let axp = sysfs.join("class/power_supply/axp2202-battery");
+                    axp.join("work_led").is_file().then_some(axp)
+                })
+                .map(Led::AxpBattery)
         });
         DevicePlatform {
             root,
@@ -175,6 +195,7 @@ impl DevicePlatform {
             rtc,
             motor,
             led,
+            refresh: target.and_then(|target| PanelRefresh::probe(sysfs, target)),
             sleep_command: None,
             sleeping: None,
         }
@@ -229,6 +250,16 @@ impl DevicePlatform {
             name(&self.rtc, "no rtc"),
         )
     }
+}
+
+fn device_target<'a>(exported: Option<&'a str>, release: &'a str) -> Option<&'a str> {
+    exported.or_else(|| {
+        release.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix("BASEOS_TARGET=")
+                .map(|value| value.trim().trim_matches(['\"', '\'']))
+        })
+    })
 }
 
 fn ran(what: &str, result: std::io::Result<std::process::ExitStatus>) {
@@ -520,6 +551,24 @@ fn backlight_value(step: u8, max: u32) -> u32 {
 }
 
 impl Platform for DevicePlatform {
+    fn supports_high_refresh(&self) -> bool {
+        self.refresh.is_some()
+    }
+
+    fn set_high_refresh(&mut self, high: bool) -> bool {
+        self.refresh.as_mut().is_some_and(|r| r.set(high))
+    }
+
+    fn high_refresh_enabled(&self) -> bool {
+        self.refresh.as_ref().is_some_and(PanelRefresh::enabled)
+    }
+
+    fn resume_display(&mut self) {
+        if let Some(refresh) = &mut self.refresh {
+            refresh.resume();
+        }
+    }
+
     fn sleep(&mut self) {
         let Some(command) = &self.sleep_command else {
             return;
@@ -616,6 +665,15 @@ impl Platform for DevicePlatform {
         let Some(led) = &self.led else {
             return;
         };
+        let night_off =
+            matches!(
+                state,
+                LedState::Running | LedState::Charged | LedState::Charging
+            ) && fs::read_to_string(self.root.join("Config/apex.state")).is_ok_and(|t| {
+                t.lines()
+                    .any(|l| matches!(l.trim(), "led_mode=night" | "led_mode=off"))
+            });
+        let state = if night_off { LedState::Off } else { state };
         match led {
             Led::Multi(dir) => {
                 let (r, g, b) = match state {
@@ -624,13 +682,27 @@ impl Platform for DevicePlatform {
                     LedState::Low => (255, 0, 0),
                     LedState::Charging => (255, 140, 0),
                 };
+                let brightness = if state == LedState::Off {
+                    "0\n"
+                } else {
+                    "255\n"
+                };
                 let _ = fs::write(dir.join("multi_intensity"), format!("{r} {g} {b}\n"));
-                let _ = fs::write(dir.join("brightness"), "255\n");
+                let _ = fs::write(dir.join("brightness"), brightness);
             }
             Led::Mono { dir, max } => {
                 let on = !matches!(state, LedState::Off | LedState::Low);
                 let value = if on { *max } else { 0 };
                 let _ = fs::write(dir.join("brightness"), format!("{value}\n"));
+            }
+            Led::AxpBattery(dir) => {
+                let (work, low) = match state {
+                    LedState::Off => ("0\n", "0\n"),
+                    LedState::Low => ("0\n", "1\n"),
+                    LedState::Running | LedState::Charged | LedState::Charging => ("1\n", "0\n"),
+                };
+                let _ = fs::write(dir.join("work_led"), work);
+                let _ = fs::write(dir.join("lowpwr_led"), low);
             }
         }
     }
@@ -863,4 +935,70 @@ fn write_clock(secs: i64) {
         "hwclock",
         Command::new("hwclock").args(["-w", "-u"]).status(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::device_target;
+
+    #[test]
+    fn the_exported_exact_target_precedes_the_release_file() {
+        let release = "BASEOS_DEVICE=h700\nBASEOS_TARGET=rg34xxsp\n";
+        assert_eq!(device_target(None, release), Some("rg34xxsp"));
+        assert_eq!(device_target(Some("rgsp"), release), Some("rgsp"));
+        assert_eq!(device_target(Some(""), release), Some(""));
+    }
+
+    #[test]
+    fn the_release_file_accepts_quoted_targets_but_not_the_hardware_family() {
+        assert_eq!(
+            device_target(None, "BASEOS_TARGET=\"rgsp\"\n"),
+            Some("rgsp")
+        );
+        assert_eq!(device_target(None, "BASEOS_TARGET='rgsp'\n"), Some("rgsp"));
+        assert_eq!(device_target(None, "BASEOS_DEVICE=h700\n"), None);
+    }
+
+    #[test]
+    fn axp2202_led_handles_normal_low_off_and_night_mode() {
+        use crate::{LedState, Platform};
+        let sysfs = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let psy = sysfs.path().join("class/power_supply/axp2202-battery");
+        std::fs::create_dir_all(&psy).unwrap();
+        std::fs::write(psy.join("type"), "Battery\n").unwrap();
+        std::fs::write(psy.join("work_led"), "1\n").unwrap();
+        std::fs::write(psy.join("lowpwr_led"), "0\n").unwrap();
+
+        let mut dev = super::DevicePlatform::probe(sysfs.path(), root.path().to_path_buf(), None);
+        let lights = || {
+            (
+                std::fs::read_to_string(psy.join("work_led"))
+                    .unwrap()
+                    .trim()
+                    .to_string(),
+                std::fs::read_to_string(psy.join("lowpwr_led"))
+                    .unwrap()
+                    .trim()
+                    .to_string(),
+            )
+        };
+
+        dev.set_led(LedState::Running);
+        assert_eq!(lights(), ("1".into(), "0".into()));
+        dev.set_led(LedState::Low);
+        assert_eq!(lights(), ("0".into(), "1".into()));
+        dev.set_led(LedState::Off);
+        assert_eq!(lights(), ("0".into(), "0".into()));
+
+        std::fs::create_dir_all(root.path().join("Config")).unwrap();
+        std::fs::write(root.path().join("Config/apex.state"), "led_mode=night\n").unwrap();
+        dev.set_led(LedState::Running);
+        assert_eq!(lights(), ("0".into(), "0".into()));
+        dev.set_led(LedState::Charging);
+        assert_eq!(lights(), ("0".into(), "0".into()));
+        // Low battery safety warning stays red even in night mode.
+        dev.set_led(LedState::Low);
+        assert_eq!(lights(), ("0".into(), "1".into()));
+    }
 }

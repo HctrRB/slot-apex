@@ -14,6 +14,8 @@ pub struct Cart {
     pub title: String,
     pub code: String,
     pub shell: Option<crate::ShellChoice>,
+    /// Earns RetroAchievements offline, so the cart wears the seal. Set by the shelf.
+    pub sealed: bool,
     pub tags: Vec<String>,
 }
 
@@ -106,6 +108,7 @@ fn scan_of(root: &Path, platforms: &[Platform]) -> Result<Vec<Cart>, StoreError>
                 tags: Vec::new(),
                 label,
                 rom,
+                sealed: false,
             });
         }
     }

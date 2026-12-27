@@ -234,9 +234,26 @@ pub fn remember(card: &Path) {
     }
 }
 
+/// Minimal solid-black 24-bit BMP wordmark so U-Boot shows pure black before the boot video.
+pub fn black_wordmark() -> Logo {
+    let bmp = Bmp {
+        width: 8,
+        height: 8,
+        rgb: vec![[0, 0, 0]; 64],
+    };
+    Logo::Wordmark(encode(&bmp))
+}
+
 pub fn refresh(card: &Path) {
-    let Some(logo) = chosen(card) else {
-        return;
+    let hide_logo =
+        slot_store::read_apex_state(card).boot_video_mode != slot_store::BootVideoMode::Off;
+    let logo = if hide_logo {
+        black_wordmark()
+    } else {
+        let Some(logo) = chosen(card) else {
+            return;
+        };
+        logo
     };
     let Some(device) = partition(PARTITION) else {
         eprintln!("slot: bootlogo: no {PARTITION} partition");
@@ -285,4 +302,23 @@ fn run(program: &str, args: &[&str]) -> bool {
         .args(args)
         .status()
         .is_ok_and(|s| s.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn black_wordmark_composes_to_solid_black_panel_bmp() {
+        let logo = black_wordmark();
+        let sample = encode(&Bmp {
+            width: 720,
+            height: 480,
+            rgb: vec![[200, 100, 50]; 720 * 480],
+        });
+        let out = built(&logo, Some(&sample), None).expect("compose black logo");
+        let decoded = decode(&out).expect("decode black bmp");
+        assert_eq!((decoded.width, decoded.height), (720, 480));
+        assert!(decoded.rgb.iter().all(|px| *px == [0, 0, 0]));
+    }
 }

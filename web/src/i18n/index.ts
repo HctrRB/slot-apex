@@ -8,13 +8,14 @@ import game from './en/game'
 import browse from './en/browse'
 import dialogs from './en/dialogs'
 import fileSlot from './en/fileSlot'
+import { es } from './es'
 
 const en = { common, dashboard, tools, login, platform, game, browse, dialogs, fileSlot }
 
 export const i18n = createI18n({
   legacy: false,
   globalInjection: true,
-  locale: 'en',
+  locale: localStorage.getItem('gamebit_lang') || 'en',
   fallbackLocale: 'en',
-  messages: { en },
+  messages: { en, es },
 })

@@ -1,3 +1,4 @@
+use crate::authentic::Screen;
 use crate::ghost::{FrameBlend, Ghost, Lcd};
 use crate::lcd3x::ScreenEffect;
 use crate::power::{screen_brightness, screen_rect_above};
@@ -15,12 +16,13 @@ const FULL: [f32; 4] = [0.0, 0.0, OUT_W as f32, OUT_H as f32];
 
 pub struct GamePass {
     prog: gl::types::GLuint,
+    /// The game's last two frames, the newest at `game[at]`.
     game: [gl::types::GLuint; 2],
     at: usize,
+    /// How many of `game` hold frames of the picture now showing, up to both.
     held: usize,
     blend: FrameBlend,
     lcd: Lcd,
-    ghost: Ghost,
     u_rect: gl::types::GLint,
     u_bright: gl::types::GLint,
     u_uv: gl::types::GLint,
@@ -32,6 +34,22 @@ pub struct GamePass {
     origin: [f32; 2],
     u_pic: gl::types::GLint,
     pic: [f32; 4],
+    u_light: gl::types::GLint,
+    u_dark: gl::types::GLint,
+    u_response: gl::types::GLint,
+    u_gamma: gl::types::GLint,
+    u_least: gl::types::GLint,
+    u_grain: gl::types::GLint,
+    u_lcd: gl::types::GLint,
+    u_ink: gl::types::GLint,
+    u_glass: gl::types::GLint,
+    u_sheen: gl::types::GLint,
+    /// How much of the glass's sheen and of its shade the shader lays over Authentic: none
+    /// when the bezel carries the glass itself, and no sheen when the reflection is off.
+    sheen: [f32; 2],
+    ramp: gl::types::GLuint,
+    screen: Screen,
+    ghost: Ghost,
     paper: gl::types::GLuint,
     paper_size: f32,
     effect: ScreenEffect,
@@ -57,7 +75,17 @@ impl GamePass {
             crate::gl::gray_format(),
             Some(&[255]),
         );
+        let ramp = crate::gl::texture(
+            32,
+            1,
+            gl::NEAREST,
+            gl::CLAMP_TO_EDGE,
+            gl::RGBA,
+            Some(&crate::authentic::ramp_texture()),
+        );
         let (u_rect, u_bright, u_uv, u_mode, u_paper_size, u_pic, u_fbo, u_origin);
+        let (u_light, u_dark, u_response, u_gamma, u_least, u_grain, u_lcd, u_ink, u_glass);
+        let u_sheen;
         unsafe {
             gl::UseProgram(prog);
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_game"), 0);
@@ -80,7 +108,20 @@ impl GamePass {
             u_fbo = crate::gl::uniform_location(prog, "u_fbo");
             u_pic = crate::gl::uniform_location(prog, "u_pic");
             u_origin = crate::gl::uniform_location(prog, "u_origin");
+            u_light = crate::gl::uniform_location(prog, "u_light");
+            u_dark = crate::gl::uniform_location(prog, "u_dark");
+            u_response = crate::gl::uniform_location(prog, "u_response");
+            u_gamma = crate::gl::uniform_location(prog, "u_gamma");
+            u_least = crate::gl::uniform_location(prog, "u_least");
+            u_grain = crate::gl::uniform_location(prog, "u_grain");
+            gl::Uniform1i(crate::gl::uniform_location(prog, "u_ramp"), 2);
+            u_lcd = crate::gl::uniform_location(prog, "u_lcd");
+            u_ink = crate::gl::uniform_location(prog, "u_ink");
+            u_glass = crate::gl::uniform_location(prog, "u_glass");
+            u_sheen = crate::gl::uniform_location(prog, "u_sheen");
         }
+        let mut ghost = Ghost::new()?;
+        ghost.set_filter(gl::NEAREST);
         Ok(GamePass {
             prog,
             game,
@@ -88,7 +129,6 @@ impl GamePass {
             held: 0,
             blend: FrameBlend::Off,
             lcd: Lcd::Gba,
-            ghost: Ghost::new()?,
             u_rect,
             u_bright,
             u_uv,
@@ -100,6 +140,20 @@ impl GamePass {
             origin: [0.0, 0.0],
             u_pic,
             pic: WHOLE_TEXTURE,
+            u_light,
+            u_dark,
+            u_response,
+            u_gamma,
+            u_least,
+            u_grain,
+            u_lcd,
+            u_ink,
+            u_glass,
+            u_sheen,
+            sheen: [1.0; 2],
+            ramp,
+            screen: Screen::Gba,
+            ghost,
             paper,
             paper_size: 1.0,
             effect: ScreenEffect::Lcd3x,
@@ -139,6 +193,10 @@ impl GamePass {
         self.pic = rect;
     }
 
+    pub fn effect(&self) -> ScreenEffect {
+        self.effect
+    }
+
     pub fn fbo_scale(&self) -> [f32; 2] {
         self.fbo_scale
     }
@@ -166,8 +224,23 @@ impl GamePass {
         self.origin = [x, y];
     }
 
-    pub fn set_effect(&mut self, effect: ScreenEffect) {
-        self.effect = effect;
+    pub fn set_effect(&mut self, effect: ScreenEffect, quad: &Quad) {
+        if effect != self.effect {
+            self.effect = effect;
+            let filter = match effect {
+                ScreenEffect::Authentic => gl::LINEAR,
+                _ => gl::NEAREST,
+            };
+            unsafe {
+                for game in self.game {
+                    gl::BindTexture(gl::TEXTURE_2D, game);
+                    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, filter as i32);
+                    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, filter as i32);
+                }
+            }
+            self.ghost.set_filter(filter);
+            self.reblend(quad);
+        }
     }
 
     pub fn set_blend(&mut self, blend: FrameBlend, quad: &Quad) {
@@ -177,23 +250,20 @@ impl GamePass {
         }
     }
 
-    pub fn set_lcd(&mut self, lcd: Lcd, quad: &Quad) {
-        if lcd != self.lcd {
-            self.lcd = lcd;
-            self.reblend(quad);
-        }
-    }
-
+    /// Blend from the next frame on with nothing before it: the picture jumped.
     pub fn cut(&mut self) {
         self.held = 0;
         self.ghost.reset();
     }
 
+    /// Blend the last two frames again the new way, so a paused game shows the change.
+    /// Ghosting starts from the frame before; its longer history is gone.
     fn reblend(&mut self, quad: &Quad) {
         self.ghost.reset();
         let (game, last) = (self.game[self.at], self.game[1 - self.at]);
         match (self.blend, self.held) {
             (_, 0) | (FrameBlend::Off, _) => {}
+            // One frame since the last cut: it is all there is to blend the next one with.
             (_, 1) => self.ghost.respond(game, [0.0; 2], quad),
             (FrameBlend::Mix, _) => {
                 self.ghost.respond(last, [0.0; 2], quad);
@@ -201,8 +271,31 @@ impl GamePass {
             }
             (FrameBlend::Ghosting, _) => {
                 self.ghost.respond(last, [0.0; 2], quad);
-                self.ghost.respond(game, self.lcd.response(), quad);
+                self.ghost.respond(game, self.response(), quad);
             }
+        }
+    }
+
+    fn response(&self) -> [f32; 2] {
+        if self.effect == ScreenEffect::Authentic {
+            self.screen.look().ghost
+        } else {
+            self.lcd.response()
+        }
+    }
+
+    pub fn set_glass(&mut self, sheen: bool, shade: bool) {
+        self.sheen = [sheen, shade].map(|on| if on { 1.0 } else { 0.0 });
+    }
+
+    pub fn set_screen(&mut self, screen: Screen) {
+        self.screen = screen;
+    }
+
+    pub fn set_lcd(&mut self, lcd: Lcd, quad: &Quad) {
+        if lcd != self.lcd {
+            self.lcd = lcd;
+            self.reblend(quad);
         }
     }
 
@@ -250,7 +343,7 @@ impl GamePass {
         match self.blend {
             FrameBlend::Off => {}
             FrameBlend::Mix => self.ghost.mix(game, last, quad),
-            FrameBlend::Ghosting => self.ghost.respond(game, self.lcd.response(), quad),
+            FrameBlend::Ghosting => self.ghost.respond(game, self.response(), quad),
         }
     }
 
@@ -274,7 +367,7 @@ impl GamePass {
     }
 
     fn draw_source(&self, tex: gl::types::GLuint, quad: &Quad, src: [f32; 4], layout: [f32; 4]) {
-        let (x, y, w, h) = placed_in(self.frame(), layout);
+        let (mut x, mut y, mut w, mut h) = placed_in(self.frame(), layout);
         let bright = if self.fills {
             1.0
         } else {
@@ -285,6 +378,18 @@ impl GamePass {
         let mut src = src;
         if self.bottom > 0.0 {
             src[3] *= (OUT_H as f32 - self.bottom) / OUT_H as f32;
+        }
+        if self.effect == ScreenEffect::Authentic && self.pic != WHOLE_TEXTURE {
+            // The lit panel fills the screen around a Game Boy or GBC picture, with the same
+            // glass over it; a bezel, when one is chosen, is drawn on top.
+            let (fx, fy, fw, fh) = placed_in(self.frame(), FULL);
+            src = [
+                src[0] + (fx - x) / w * src[2],
+                src[1] + (fy - y) / h * src[3],
+                src[2] * fw / w,
+                src[3] * fh / h,
+            ];
+            (x, y, w, h) = (fx, fy, fw, fh);
         }
         unsafe {
             gl::UseProgram(self.prog);
@@ -302,6 +407,28 @@ impl GamePass {
                 self.pic[2],
                 self.pic[3],
             );
+            if self.effect == ScreenEffect::Authentic {
+                let look = self.screen.look();
+                let [r, g, b] = look.light;
+                gl::Uniform3f(self.u_light, r, g, b);
+                let [r, g, b] = look.dark;
+                gl::Uniform3f(self.u_dark, r, g, b);
+                gl::UniformMatrix3fv(self.u_response, 1, gl::FALSE, look.response.as_ptr());
+                let [r, g, b] = look.gamma;
+                gl::Uniform3f(self.u_gamma, r, g, b);
+                let [r, g, b] = look.least;
+                gl::Uniform3f(self.u_least, r, g, b);
+                gl::Uniform1f(self.u_grain, look.grain);
+                let [x, y, z, w] = look.lcd;
+                gl::Uniform4f(self.u_lcd, x, y, z, w);
+                let [x, y, z, w] = look.ink;
+                gl::Uniform4f(self.u_ink, x, y, z, w);
+                let [x, y, z] = look.glass;
+                gl::Uniform3f(self.u_glass, x, y, z);
+                gl::Uniform2f(self.u_sheen, self.sheen[0], self.sheen[1]);
+                gl::ActiveTexture(gl::TEXTURE2);
+                gl::BindTexture(gl::TEXTURE_2D, self.ramp);
+            }
             gl::ActiveTexture(gl::TEXTURE1);
             gl::BindTexture(gl::TEXTURE_2D, self.paper);
             gl::ActiveTexture(gl::TEXTURE0);
@@ -340,6 +467,7 @@ impl Drop for GamePass {
         unsafe {
             gl::DeleteTextures(2, self.game.as_ptr());
             gl::DeleteTextures(1, &self.paper);
+            gl::DeleteTextures(1, &self.ramp);
             gl::DeleteProgram(self.prog);
         }
     }

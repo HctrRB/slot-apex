@@ -4,21 +4,23 @@ use std::time::{Duration, Instant};
 use slot::app::BottomSource;
 use slot::frontend::Frontend;
 use slot::input::DeviceInput;
-use slot::pacer::Pacer;
+use slot::pacing::FramePacer;
 use slot::panel_turn::{panel_turn, PanelTurn};
 use slot::screen::Screen;
-use slot_gfx::{Compositor, DsPass, DsScreen, FbdevSurface, KmsSurface, Surface};
-use slot_power::{trace_first_frame, DevicePlatform};
+use slot_gfx::{
+    Compositor, Draw, DsPass, DsScreen, FbdevSurface, KmsSurface, Surface, OUT_H, OUT_W,
+};
+use slot_power::{trace_first_frame, DevicePlatform, Platform as _};
 
 const CARD: &str = "/mnt/sdcard";
-
-const MIN_FRAME: Duration = Duration::from_millis(12);
 
 const STEP_TIMEOUT: Duration = Duration::from_millis(12);
 
 const LOG_SYNC: Duration = Duration::from_secs(1);
 
 pub fn run() {
+    let mut cpu = slot_power::CpuGovernors::new();
+    cpu.set(slot_power::CpuGovernor::Schedutil);
     slot::boot_time::mark("start");
     let _ = std::thread::Builder::new()
         .name("slot-fonts".into())
@@ -75,15 +77,68 @@ pub fn run() {
             return;
         }
     }
-    let platform = DevicePlatform::new(root.clone());
+    let mut platform = DevicePlatform::new(root.clone());
     eprintln!("slot: {}", platform.report());
     platform.trace_boot();
     slot::boot_time::mark("platform");
+    // Immediately clear any U-Boot framebuffer residue to solid black before anything else.
+    compositor.begin_frame();
+    compositor.draw_list(&[Draw::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: OUT_W as f32,
+        h: OUT_H as f32,
+        colour: [0.0, 0.0, 0.0, 1.0],
+    }]);
+    compositor.end_frame(window);
+    let _ = surface.swap();
+    // Pre-apply panel refresh rate and backlight right away so the boot video starts lit & locked.
+    let early_state = slot_store::read_slot_state(&root);
+    let apex = slot_store::read_apex_state(&root);
+    if platform.supports_high_refresh() {
+        if early_state.high_refresh && !platform.high_refresh_enabled() {
+            platform.set_backlight(0);
+        }
+        let _ = platform.set_high_refresh(early_state.high_refresh);
+    }
+    platform.set_backlight(early_state.brightness + 1);
     let sink = match audio.map(|h| h.join()) {
         Ok(Ok(sink)) => sink,
         _ => slot::audio::opened_sink(),
     };
     slot::boot_time::mark("audio");
+    let sink_ring_ref = sink.ring();
+    // Spawn card housekeeping in parallel BEFORE boot video so it replaces U-Boot bootlogo with black.
+    let card = root.clone();
+    let _ = std::thread::Builder::new()
+        .name("slot-bootlogo".into())
+        .spawn(move || {
+            slot::bootlogo::refresh(&card);
+            slot::root::sweep_temps(&card);
+        });
+    // slot.apex: play startup boot video IMMEDIATELY and completely unskippable BEFORE Frontend boot.
+    {
+        struct RingHandle(std::sync::Arc<slot::audio::Ring>);
+        impl slot::audio::AudioSink for RingHandle {
+            fn open(&mut self, _: u32) -> Result<(), slot::audio::AudioError> {
+                Ok(())
+            }
+            fn ring(&self) -> std::sync::Arc<slot::audio::Ring> {
+                self.0.clone()
+            }
+        }
+        let will_resume = early_state.resume_power_on && early_state.cart.is_some();
+        let sys_vol = early_state.volume;
+        slot::boot_video_player::play_startup_video(
+            &root,
+            &mut *surface,
+            &mut compositor,
+            &RingHandle(sink_ring_ref),
+            window,
+            sys_vol,
+            will_resume,
+        );
+    }
     let mut frontend = Frontend::boot_with(Box::new(platform), sink);
     slot::boot_time::mark("frontend");
     let target = slot::baseos::var("BASEOS_TARGET").unwrap_or_default();
@@ -93,18 +148,41 @@ pub fn run() {
     slot::boot_time::mark("faces");
     frontend.upload_bezel(&mut compositor, window);
     slot::boot_time::mark("bezel");
-    let mut input = DeviceInput::open(keymap, &root);
+    let mut input = DeviceInput::open(keymap, keymap.has_right_stick(&target), &root);
     slot::boot_time::mark("input");
     if slot::kid::unlock_chord(input.held_at_open()) {
         frontend.app_mut().unlock_kid_mode();
     }
-    let card = root.clone();
-    let _ = std::thread::Builder::new()
-        .name("slot-bootlogo".into())
-        .spawn(move || {
-            slot::bootlogo::refresh(&card);
-            slot::root::sweep_temps(&card);
-        });
+    // Drain any buffered button presses made during the unskippable boot video.
+    {
+        use slot_input::InputSource as _;
+        let _ = input.poll(0);
+    }
+    {
+        // Keep Wi-Fi driver loaded so toggling Wi-Fi on for Gamebit or RetroAchievements works cleanly;
+        // still quiet the 6 unused USB host controllers (`ohci1-3`, `ehci1-3`).
+        if apex.quiet_unused_usb {
+            let _ = std::thread::Builder::new()
+                .name("slot-quiet".into())
+                .spawn(move || {
+                    let report = slot_power::Quiet::device(true).run();
+                    eprintln!("slot: quiet: {report:?}");
+                });
+        }
+        // Arm real hardware suspend-to-RAM wake sources (`os_sleep=0`, `sunxi-rtc`) when supported.
+        if apex.hardware_sleep {
+            match slot_power::SleepPaths::probe(
+                std::path::Path::new("/sys"),
+                std::path::Path::new("/proc"),
+            ) {
+                Ok(paths) => match paths.arm() {
+                    Ok(()) => eprintln!("slot: hardware sleep armed (os_sleep=0)"),
+                    Err(e) => eprintln!("slot: hardware sleep arm skipped: {e}"),
+                },
+                Err(e) => eprintln!("slot: hardware sleep unavailable: {e}"),
+            }
+        }
+    }
     let _ = std::thread::Builder::new()
         .name("slot-logsync".into())
         .spawn(sync_log_writes);
@@ -120,28 +198,33 @@ pub fn run() {
     let mut ds_overlay = DsOverlayTextures::default();
     let mut fps = Fps::default();
     frontend.drive_emulator();
-    let mut pacer = match surface.refresh_period() {
-        Some(period) => {
-            eprintln!(
-                "slot: pace: fixed at the panel's {:.3} ms",
-                period.as_secs_f64() * 1e3
-            );
-            frontend.fix_present();
-            Pacer::fixed(period)
-        }
-        None => Pacer::new(),
-    };
-    let (mut frames, mut missed, mut early, mut stale) = (0u32, 0u32, 0u32, 0u32);
-    let (mut repeats, mut shown_at) = (0u32, None::<Instant>);
-    let mut stages = Stages::default();
+    let mut pacer = FramePacer::new(Instant::now());
+    let (mut frames, mut steps, mut stale) = (0u32, 0u32, 0u32);
+    let mut said = Instant::now();
     let mut bottom_blank = false;
+    let mut apex_cache = slot_store::ApexStateCache::new();
+    let mut last_activity = Instant::now();
     loop {
-        pacer.wait();
-        let began = Instant::now();
+        let deadline = pacer.deadline(frontend.frame_clock(), Instant::now());
+        if let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            std::thread::sleep(left);
+        }
         input.steer_with_stick(frontend.app().left_stick_dpad());
-        frontend.advance(&mut input);
+        let mut saw_input = false;
+        {
+            let mut tracked = ActivityInput {
+                inner: &mut input,
+                saw_input: &mut saw_input,
+            };
+            frontend.advance(&mut tracked);
+        }
+        if saw_input {
+            last_activity = Instant::now();
+        }
+        cpu.set(frontend.cpu_governor());
         frontend.set_ds_touch(input.touch());
         if frontend.restarting() {
+            cpu.restore();
             frontend.restart();
         }
         if frontend.relaunching() {
@@ -149,9 +232,11 @@ pub fn run() {
             return;
         }
         if frontend.repairing() {
+            cpu.restore();
             frontend.repair();
         }
         if frontend.powering_off() {
+            cpu.restore();
             frontend.poweroff();
             return;
         }
@@ -160,10 +245,50 @@ pub fn run() {
             frontend.stop();
             return;
         }
-        let late = frontend.step_emulator(pacer.period(), STEP_TIMEOUT);
-        let stepped = Instant::now();
+        let due = pacer.due(frontend.frame_clock(), Instant::now());
+        for step in 0..due {
+            if step > 0 {
+                let mut tracked = ActivityInput {
+                    inner: &mut input,
+                    saw_input: &mut saw_input,
+                };
+                frontend.advance(&mut tracked);
+                if saw_input {
+                    last_activity = Instant::now();
+                }
+                cpu.set(frontend.cpu_governor());
+            }
+            let late = frontend.step_emulator(STEP_TIMEOUT);
+            steps += 1;
+            stale += u32::from(late);
+            if !pacer.stepped(frontend.frame_clock(), Instant::now()) || late {
+                break;
+            }
+        }
+        let apex_live = apex_cache.get(&root);
+        // Always render the real frame — removing broken 30 Hz BFI black-frame insertion
+        // and dynamic PLL backlight blanking that caused screen flicker at 120 Hz.
         frontend.render(&mut compositor, window);
-        let rendered = Instant::now();
+        // Input-aware Shelf idle GPU throttle: full smoothness while scrolling,
+        // relaxing only after 3s of true inactivity (waking in <12 ms on first press).
+        let on_idle_ui = matches!(frontend.app().phase(), slot::app::Phase::Shelf)
+            && frontend.app().quick_menu().is_none();
+        if !on_idle_ui {
+            last_activity = Instant::now();
+            frontend.app_mut().set_auto_dim(false);
+        } else {
+            let idle_for = last_activity.elapsed();
+            if apex_live.auto_dim_sec > 0
+                && idle_for >= Duration::from_secs(u64::from(apex_live.auto_dim_sec))
+            {
+                frontend.app_mut().set_auto_dim(true);
+            } else {
+                frontend.app_mut().set_auto_dim(false);
+            }
+            if apex_live.idle_throttle && idle_for > Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        }
         let ds_frame = frontend.ds_frame();
         if let (Some(pass), Some(frame)) = (ds.as_mut(), ds_frame) {
             pass.set_grade(compositor.grade());
@@ -175,14 +300,12 @@ pub fn run() {
             }
         }
         let swap = Instant::now();
-        let work = swap - began;
         if let Err(e) = surface.swap() {
             eprintln!("slot: {e}");
             frontend.stop();
             return;
         }
         let swap_took = swap.elapsed();
-        let bottom_began = Instant::now();
         if let Some(pass) = ds.as_ref() {
             let power = frontend.ds_frame().map(|_| frontend.screen_power());
             let source = frontend.bottom_source();
@@ -201,50 +324,24 @@ pub fn run() {
                 frontend.set_two_panels(false);
             }
         }
-        let bottom_took = bottom_began.elapsed();
         slot::latency::swapped(swap_took.as_secs_f64() * 1000.0);
-        let dropped = pacer.swapped(work, swap_took > Duration::from_millis(1));
-        if let Some(vblank) = surface.last_vblank() {
-            if let Some(prev) = shown_at.replace(vblank) {
-                repeats +=
-                    u32::from(vblank.saturating_duration_since(prev) > pacer.period().mul_f64(1.5));
-            }
-            pacer.lock_to(vblank);
-        }
         if slot::latency::tracing() {
             frames += 1;
-            missed += u32::from(dropped);
-            early += u32::from(swap_took > pacer.period() / 2);
-            stale += u32::from(late);
-            stages.add([
-                stepped - began,
-                rendered - stepped,
-                swap - rendered,
-                swap_took,
-                bottom_took,
-            ]);
             if frames == 600 {
                 eprintln!(
-                    "slot: pace: 600 frames, {repeats} repeated on the top panel, {missed} missed a latch, {early} drawn early, {stale} stale, work {:.1} ms, period {:.2} ms, {}, panel phase {}",
-                    pacer.work().as_secs_f64() * 1e3,
-                    pacer.period().as_secs_f64() * 1e3,
-                    stages.report(),
-                    surface
-                        .flip_times_us()
-                        .map(|[top, bottom]| format!("{:.2} ms", (top as f64 - bottom as f64) / 1000.0))
-                        .unwrap_or_else(|| "n/a".into())
+                    "slot: pace: {frames} presents, {steps} steps, {stale} stale, {:.2} presents/s, {:.2} nominal fps, {} missed game periods",
+                    frames as f64 / said.elapsed().as_secs_f64(),
+                    1.0 / frontend.frame_clock().period.as_secs_f64(),
+                    pacer.dropped
                 );
-                (frames, missed, early, stale, repeats) = (0, 0, 0, 0, 0);
-                stages = Stages::default();
+                (frames, steps, stale) = (0, 0, 0);
+                said = Instant::now();
             }
         }
         if !drawn {
             drawn = true;
             slot::boot_time::mark("first frame");
             trace_first_frame();
-        }
-        if let Some(left) = MIN_FRAME.checked_sub(began.elapsed()) {
-            std::thread::sleep(left);
         }
     }
 }
@@ -269,40 +366,6 @@ impl Fps {
             None => self.since = Some((now, published)),
         }
         self.shown
-    }
-}
-
-#[derive(Default)]
-struct Stages {
-    sum: [Duration; 5],
-    max: [Duration; 5],
-    n: u32,
-}
-
-impl Stages {
-    fn add(&mut self, took: [Duration; 5]) {
-        for (i, t) in took.into_iter().enumerate() {
-            self.sum[i] += t;
-            self.max[i] = self.max[i].max(t);
-        }
-        self.n += 1;
-    }
-
-    fn report(&self) -> String {
-        let names = ["emu wait", "render", "ds draw", "top swap", "bottom"];
-        let n = self.n.max(1);
-        names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                format!(
-                    "{name} {:.1}/{:.1}",
-                    (self.sum[i] / n).as_secs_f64() * 1e3,
-                    self.max[i].as_secs_f64() * 1e3
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
     }
 }
 
@@ -381,5 +444,20 @@ fn sync_log_writes() {
             }
             synced = st.st_size;
         }
+    }
+}
+
+struct ActivityInput<'a> {
+    inner: &'a mut DeviceInput,
+    saw_input: &'a mut bool,
+}
+
+impl slot_input::InputSource for ActivityInput<'_> {
+    fn poll(&mut self, now: slot_input::Millis) -> Vec<slot_input::RawEvent> {
+        let evs = self.inner.poll(now);
+        if !evs.is_empty() {
+            *self.saw_input = true;
+        }
+        evs
     }
 }

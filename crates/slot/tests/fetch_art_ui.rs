@@ -777,6 +777,7 @@ fn the_faces_of_a_cart_with_no_label_say_they_are_handwritten() {
         shell: None,
         title: "METROID FUSION".into(),
         tags: Vec::new(),
+        sealed: false,
     };
     assert!(slot::fetch_faces::faces_for(&cart).inked);
 }

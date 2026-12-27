@@ -186,14 +186,34 @@ pub fn reports(event: &[u8]) -> Vec<(Vec<u8>, i8)> {
 
 #[cfg_attr(not(all(feature = "device", not(feature = "nds"))), allow(dead_code))]
 const RETRY_MS: Millis = 10_000;
+#[cfg_attr(not(all(feature = "device", not(feature = "nds"))), allow(dead_code))]
+const MAX_READY_FAILURES: u8 = 3;
 
 #[cfg_attr(not(all(feature = "device", not(feature = "nds"))), allow(dead_code))]
-fn retry_in(asked: &BleWant, failed_at: Option<Millis>, now: Millis) -> Option<Millis> {
+fn retry_in_step(
+    asked: &BleWant,
+    failed_at: Option<Millis>,
+    failures: u8,
+    now: Millis,
+) -> Option<Millis> {
     if *asked == BleWant::Off {
         return None;
     }
-    let at = failed_at?.saturating_add(RETRY_MS);
+    if *asked == BleWant::Ready && failures >= MAX_READY_FAILURES {
+        return None;
+    }
+    let delay = match failures {
+        0 | 1 => RETRY_MS,
+        2 => RETRY_MS * 3,
+        _ => RETRY_MS * 6,
+    };
+    let at = failed_at?.saturating_add(delay);
     Some(at.saturating_sub(now))
+}
+
+#[cfg(test)]
+fn retry_in(asked: &BleWant, failed_at: Option<Millis>, now: Millis) -> Option<Millis> {
+    retry_in_step(asked, failed_at, 1, now)
 }
 
 pub struct NoBle;
@@ -287,7 +307,7 @@ mod device {
     use slot_input::Millis;
     use slot_store::{Core, Platform};
 
-    use super::{clock, cmd, parse, retry_in, Ble, BleWant, Heard, Joiner};
+    use super::{clock, cmd, parse, retry_in_step, Ble, BleWant, Heard, Joiner};
     use crate::invite::{encode, scan_response, Advert};
     use crate::link_kind::LinkKind;
 
@@ -495,6 +515,7 @@ mod device {
         powered: bool,
         asked: BleWant,
         failed_at: Option<Millis>,
+        failures: u8,
         heard: Queue,
         joiner: Joiner,
     }
@@ -520,11 +541,17 @@ mod device {
             let cold = self.hci.is_none();
             let from = crate::boot_time::ms();
             if let Err(e) = self.start(&want) {
-                eprintln!("slot: ble: {e}, Bluetooth left off, retrying");
+                self.failures = self.failures.saturating_add(1);
+                if want == BleWant::Ready && self.failures >= super::MAX_READY_FAILURES {
+                    eprintln!("slot: ble: {e}, Bluetooth left off (stopping background retries)");
+                } else {
+                    eprintln!("slot: ble: {e}, Bluetooth left off, retrying");
+                }
                 self.stop();
                 self.failed_at = Some(clock());
                 return;
             }
+            self.failures = 0;
             let at = crate::boot_time::ms();
             let what = match want {
                 BleWant::Ready => "ready",
@@ -586,6 +613,7 @@ mod device {
                 }
                 Ok(None) => {}
                 Err(e) => {
+                    self.failures = self.failures.saturating_add(1);
                     eprintln!("slot: ble: {e}, Bluetooth left off, retrying");
                     self.stop();
                     self.failed_at = Some(clock());
@@ -606,6 +634,7 @@ mod device {
             powered: false,
             asked: BleWant::Off,
             failed_at: None,
+            failures: 0,
             heard,
             joiner: Joiner::default(),
         };
@@ -617,7 +646,7 @@ mod device {
                     Err(TryRecvError::Empty) => None,
                     Err(TryRecvError::Disconnected) => break,
                 }
-            } else if let Some(wait) = retry_in(&w.asked, w.failed_at, clock()) {
+            } else if let Some(wait) = retry_in_step(&w.asked, w.failed_at, w.failures, clock()) {
                 match rx.recv_timeout(Duration::from_millis(wait)) {
                     Ok(want) => Some(want),
                     Err(RecvTimeoutError::Timeout) => {
@@ -639,6 +668,7 @@ mod device {
                 want = later;
             }
             if want != w.asked {
+                w.failures = 0;
                 w.apply(want);
             }
         }

@@ -41,6 +41,7 @@ pub struct StickerFields<'a> {
     pub version: &'a str,
     pub baseos: Option<&'a str>,
     pub model: &'a str,
+    pub refresh_hz: Option<u32>,
 }
 
 pub const CREDITS: [&str; 12] = [
@@ -60,7 +61,11 @@ pub const CREDITS: [&str; 12] = [
 
 pub const ORIGIN: [&str; 2] = ["S/LOT-USA", "MADE IN ITHACA"];
 
+pub const SEASONED: &str = "SEASONED IN BERLIN";
+
 pub const COPYRIGHT: &str = "\u{a9} 2026 BRANDON T. KOWALSKI";
+
+pub const CO_COPYRIGHT: &str = "& PRASHANT VAIBHAV";
 
 pub const HOME: &str = "SEE README.";
 
@@ -81,8 +86,13 @@ fn split_check(serial: &str) -> (&str, &str) {
 }
 
 fn version_lines(f: &StickerFields) -> Vec<String> {
-    let mut out = vec![format!("VERSION {}", f.version)];
-    out.extend(f.baseos.map(|v| format!("BASEOS {v}")));
+    let mut out = vec![format!("SLOTTY {}", f.version)];
+    match (f.baseos, f.refresh_hz) {
+        (Some(v), Some(hz)) => out.push(format!("BASEOS {v} / {hz} HZ")),
+        (Some(v), None) => out.push(format!("BASEOS {v}")),
+        (None, Some(hz)) => out.push(format!("PANEL {hz} HZ")),
+        (None, None) => {}
+    }
     out
 }
 
@@ -90,9 +100,11 @@ pub fn sticker_lines(f: &StickerFields) -> Vec<String> {
     let mut out: Vec<String> = head_rows(f).into();
     out.extend(CREDITS.iter().map(|s| s.to_string()));
     out.extend(ORIGIN.iter().map(|s| s.to_string()));
+    out.push(SEASONED.to_string());
     let (body, check) = split_check(f.serial);
     out.push(format!("{body} {check}"));
     out.push(COPYRIGHT.to_string());
+    out.push(CO_COPYRIGHT.to_string());
     out.extend(version_lines(f));
     out.push(HOME.to_string());
     out
@@ -329,7 +341,9 @@ pub fn sticker_face(f: &StickerFields) -> UndoFace {
     let col_right = panel_x as f32 - MARGIN;
     c.print(left, y, ORIGIN[0], BODY_PX, WHITE);
     let maker_w = c.print_measure(ORIGIN[1], BODY_PX);
-    c.print(col_right - maker_w, y, ORIGIN[1], BODY_PX, WHITE);
+    let y = c.print(col_right - maker_w, y, ORIGIN[1], BODY_PX, WHITE);
+    let seasoned_w = c.print_measure(SEASONED, BODY_PX);
+    c.print(col_right - seasoned_w, y, SEASONED, BODY_PX, WHITE);
 
     let bars_y = panel_y + 14;
     let bars_h = 62;
@@ -355,7 +369,7 @@ pub fn sticker_face(f: &StickerFields) -> UndoFace {
         );
         ry += mh as f32 + 4.0;
     }
-    let lines = [COPYRIGHT.to_string()]
+    let lines = [COPYRIGHT.to_string(), CO_COPYRIGHT.to_string()]
         .into_iter()
         .chain(version_lines(f))
         .chain([HOME.to_string()]);
@@ -384,8 +398,8 @@ const DS_PANEL_H: u32 = 122;
 const DS_CASED_TRACKING: f32 = 0.3;
 
 pub const DS_CREDITS: &str = "The exquisite skeuomorphic artwork made by Markus. \
-Emulation powered by DSperate, mGBA, gpSP and Gambatte. Type is Open Sans and Nerd \
-Fonts Symbols by Ryan L McIntyre. The panel mask is derived from Gigaherz's LCD3x. \
+Emulation powered by DSperate, mGBA, arqGBA, gpSP and Gambatte. Type is Open Sans and \
+Nerd Fonts Symbols by Ryan L McIntyre. The panel mask is derived from Gigaherz's LCD3x. \
 The cart sounds are my childhood Game\u{a0}Boy and my adulthood DS\u{a0}Lite.";
 
 pub const DS_MODEL_NO: &str = "MODEL NO. NTR-002";
@@ -403,9 +417,12 @@ pub fn ds_head_rows(f: &StickerFields) -> [String; 3] {
         Some(p) => format!("BATTERY: LI-ION ({p}%)"),
         None => "BATTERY: LI-ION".to_string(),
     };
-    let mut version = format!("VERSION {}", f.version);
+    let mut version = format!("SLOTTY {}", f.version);
     if let Some(os) = f.baseos {
         version.push_str(&format!("{DS_GAP}DSOS {os}"));
+    }
+    if let Some(hz) = f.refresh_hz {
+        version.push_str(&format!("{DS_GAP}{hz} HZ"));
     }
     [
         COPYRIGHT.to_string(),

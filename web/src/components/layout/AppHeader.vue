@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { clearCredentials } from '@/api/client'
 import Wordmark from '@/components/ui/Wordmark.vue'
 import { LogOut } from 'lucide-vue-next'
@@ -13,13 +14,20 @@ const NAV = [
 
 const route = useRoute()
 const router = useRouter()
+const { locale } = useI18n()
 
 const current = computed(() => {
   if (route.name === 'dashboard') return (route.params.tab as string) || 'games'
-  if (route.name === 'boot-logo' || route.params.resource === 'wallpapers') return 'customization'
-  if (route.name === 'tools-files' || route.params.resource === 'fs') return 'tools'
+  if (route.name === 'boot-logo' || route.name === 'boot-video' || route.params.resource === 'wallpapers') return 'customization'
+  if (route.name === 'tools-files' || route.name === 'tools-apex' || route.params.resource === 'fs') return 'tools'
   return 'games'
 })
+
+function toggleLang() {
+  const next = locale.value === 'en' ? 'es' : 'en'
+  locale.value = next
+  localStorage.setItem('gamebit_lang', next)
+}
 
 function disconnect() {
   clearCredentials()
@@ -53,15 +61,24 @@ function goHome() {
           {{ $t(item.label) }}
         </RouterLink>
       </nav>
-      <button
-        type="button"
-        class="justify-self-end grid place-items-center cursor-pointer text-muted-foreground transition-colors hover:text-foreground"
-        :aria-label="$t('common.disconnect')"
-        :title="$t('common.disconnect')"
-        @click="disconnect"
-      >
-        <LogOut class="h-6 w-6" />
-      </button>
+      <div class="justify-self-end flex items-center gap-3">
+        <button
+          type="button"
+          class="rounded-md border border-border px-2 py-1 text-xs font-bold uppercase text-muted-foreground hover:text-foreground cursor-pointer"
+          @click="toggleLang"
+        >
+          {{ locale === 'en' ? 'ES' : 'EN' }}
+        </button>
+        <button
+          type="button"
+          class="grid place-items-center cursor-pointer text-muted-foreground transition-colors hover:text-foreground"
+          :aria-label="$t('common.disconnect')"
+          :title="$t('common.disconnect')"
+          @click="disconnect"
+        >
+          <LogOut class="h-6 w-6" />
+        </button>
+      </div>
     </div>
   </header>
 </template>

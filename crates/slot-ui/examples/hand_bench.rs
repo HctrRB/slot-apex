@@ -12,6 +12,7 @@ fn cart(platform: Platform, stem: &str, label: bool) -> Cart {
         code: String::new(),
         shell: None,
         tags: Vec::new(),
+        sealed: false,
     }
 }
 

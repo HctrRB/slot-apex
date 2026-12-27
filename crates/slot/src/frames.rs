@@ -9,6 +9,7 @@ pub struct Frames {
 }
 
 struct Inner {
+    /// The newest frame, and the cut it was drawn after.
     ready: Option<(Vec<u8>, u64)>,
     spare: Vec<Vec<u8>>,
     allocated: usize,
@@ -38,6 +39,7 @@ impl Frames {
         }
     }
 
+    /// Hand over a frame drawn after the game's `cut`th jump to another moment.
     pub fn publish(&self, buf: Vec<u8>, cut: u64) {
         let mut i = self.lock();
         if let Some((dropped, _)) = i.ready.replace((buf, cut)) {
@@ -83,6 +85,8 @@ pub struct FrameRef {
 }
 
 impl FrameRef {
+    /// How many times the game had jumped (a state load, a reset, a redraw in new colours)
+    /// before this frame: a frame after a new cut has nothing earlier to blend with.
     pub fn cut(&self) -> u64 {
         self.cut
     }

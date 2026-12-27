@@ -5,19 +5,30 @@ macro_rules! eprintln {
     }};
 }
 
+mod cpu;
 mod device;
+pub mod lid;
 mod motor;
 mod power;
+pub mod quiet;
+mod refresh;
 mod sim;
+pub mod sleep;
+pub mod telemetry;
 
+pub use cpu::{CpuGovernor, CpuGovernors};
 pub use device::{
     card_kernel_lines, card_mount_in, has_bit, motor_change, read_only, read_only_in,
     record_first_frame, rumble_node, stage_repair, take_repair_result, trace_first_frame,
     uptime_seconds, usb_card, CardMount, DevicePlatform, SOUND_CARDS,
 };
+pub use lid::{LidReading, LidSensor};
 pub use motor::Motor;
 pub use power::Power;
+pub use quiet::{Quiet, QuietReport, WifiResult, IDLE_CONTROLLERS, WIFI_SETTLED_UPTIME};
 pub use sim::SimPlatform;
+pub use sleep::{SleepPaths, Woke, MIN_SLEEP_SECS};
+pub use telemetry::{read_sysfs as read_telemetry, TelemetrySampler, TelemetrySnapshot};
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -74,6 +85,19 @@ pub trait Platform: Send {
         false
     }
 
+    fn supports_high_refresh(&self) -> bool {
+        false
+    }
+
+    fn set_high_refresh(&mut self, _high: bool) -> bool {
+        false
+    }
+
+    fn high_refresh_enabled(&self) -> bool {
+        false
+    }
+
+    fn resume_display(&mut self) {}
     fn sleep(&mut self) {}
 
     fn headphones(&self) -> bool {

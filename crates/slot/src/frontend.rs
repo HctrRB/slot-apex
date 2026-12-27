@@ -9,17 +9,17 @@ use slot_input::{InputSource, Millis};
 use slot_power::{Platform, Power};
 use slot_store::{format_stamp, BezelPick, Platform as Console};
 use slot_ui::{
-    badge_face, bare_board_face, bezel_face, cart_shadow, chip_face, chip_face_text,
-    chip_shadow_face, core_button_legends, date_time_text, default_game_bezel_face, delete_legends,
-    footer_ink, game_bezel_face, gb_cart_shadow, hint_face, icon_face, link_button_legends,
-    menu_detail_face, menu_face, padded, photo_face, prompt_legends, quick_description_face,
-    quick_label_face, quick_legend_faces, quick_placeholder_face, quick_pointer_face,
-    quick_value_face, quick_warning_value_face, rebuild_count_face, rebuild_title_face,
-    repair_legends, slot_back, slot_back_light, slot_front, slot_front_light, socket_face,
-    socket_face_text, sticker_face, time_text, title_face, toast_face, update_cart_face,
-    update_legends, wallpaper_face, word_ink, BezelArt, CartFace, GbShell, Icon, LinkBadge,
-    PowerChoice, QuickMenuFaces, QuickRow, QuickValue, RebuildScreen, StickerFields, Toast,
-    UndoFace, ALERT_PX, BOLT_PX, HUD_ICON_PX, HUD_INK, LEGEND, TURN_PAD,
+    badge_face, bare_board_face, bezel_face, cart_shadow, cast_screen_shadow, cheat_name_face,
+    chip_face, chip_face_text, chip_shadow_face, clear_glass_reflection, core_button_legends,
+    date_time_text, default_game_bezel_face, delete_legends, footer_ink, game_bezel_face,
+    gb_cart_shadow, hint_face, icon_face, link_button_legends, menu_detail_face, menu_face, padded,
+    photo_face, prompt_legends, quick_description_face, quick_legend_faces_lang,
+    quick_placeholder_face, quick_pointer_face, quick_value_face, quick_warning_value_face,
+    rebuild_count_face, rebuild_title_face, repair_legends, slot_back, slot_back_light, slot_front,
+    slot_front_light, socket_face, socket_face_text, sticker_face, time_text, title_face,
+    toast_face, update_cart_face, update_legends, wallpaper_face, word_ink, BezelArt, CartFace,
+    GbShell, Icon, LinkBadge, PowerChoice, QuickMenuFaces, QuickRow, QuickValue, RebuildScreen,
+    StickerFields, Toast, UndoFace, ALERT_PX, BOLT_PX, HUD_ICON_PX, HUD_INK, LEGEND, TURN_PAD,
 };
 
 use crate::app::{App, LinkRow, Phase, UpdateCart, UpdateScene};
@@ -39,12 +39,17 @@ const DOZE_TIMEOUT: Duration = Duration::from_secs(180);
 const ALERT_INK: [u8; 3] = [0xf0, 0xb4, 0x3c];
 
 pub struct Frontend {
+    labels: crate::labels::Labels,
+    seals: crate::seals::Seals,
+    achievements: crate::achievement_ui::Notifications,
     session: Session,
     write_gaps: Option<(Instant, Vec<f32>)>,
     grounds: Option<(TexId, Option<TexId>, (u32, u32))>,
     start: Instant,
     last: Instant,
     draws: Vec<Draw>,
+    /// The picture the GPU blends frames of: the core it came from, the cut its frames were
+    /// drawn after, or a blank panel.
     picture: Option<Picture>,
     ds: crate::ds_view::DsView,
     polaroid_texes: Vec<TexId>,
@@ -81,6 +86,12 @@ pub struct Frontend {
     invite: InviteSync,
     networks: crate::network_faces::NetworkSync,
     quick_palette: QuickPalette,
+    cheat_names: CheatNames,
+    achievement_names: CheatNames,
+    achievement_val_names: CheatNames,
+    ui_language: slot_store::Language,
+    apex_cache: slot_store::ApexStateCache,
+    hud_overlay: HudOverlay,
     wallpaper: WallpaperSync,
     picking_faces: PickingSync,
     game_bezel: BezelSync,
@@ -106,6 +117,42 @@ struct QuickClock {
     shown: String,
 }
 
+/// The Cheats page's names, kept from one game to the next and drawn again when they change.
+#[derive(Default)]
+struct CheatNames {
+    texes: Vec<[Option<TexId>; 2]>,
+    shown: Vec<String>,
+}
+
+/// Live technical HUD pill (FPS, Panel Hz, H700 °C, Battery % and Watts), refreshed at 1 Hz.
+struct HudOverlay {
+    telemetry: slot_power::TelemetrySampler,
+    tex: Option<TexId>,
+    size: (u32, u32),
+    last_text: String,
+    fps_since: Option<(Instant, u64)>,
+    fps_val: f32,
+    render_frames: u64,
+    render_fps_since: Option<(Instant, u64)>,
+    render_fps: f32,
+}
+
+impl Default for HudOverlay {
+    fn default() -> Self {
+        Self {
+            telemetry: slot_power::TelemetrySampler::new(),
+            tex: None,
+            size: (0, 0),
+            last_text: String::new(),
+            fps_since: None,
+            fps_val: 0.0,
+            render_frames: 0,
+            render_fps_since: None,
+            render_fps: 0.0,
+        }
+    }
+}
+
 #[derive(Default)]
 struct InviteSync {
     statics: Option<[Sprite; 3]>,
@@ -121,7 +168,8 @@ struct QuickPalette {
     shown: &'static str,
 }
 
-type BezelImage = (Console, BezelPick, Option<BezelArt>, (u32, u32));
+/// The bezel shown, and whether it shades an Authentic screen.
+type BezelImage = (Console, BezelPick, Option<BezelArt>, (u32, u32), bool, bool);
 
 #[derive(Default)]
 struct BezelSync {
@@ -514,6 +562,7 @@ struct UpdateText {
 struct AboutFace {
     tex: Option<TexId>,
     battery: Option<u8>,
+    refresh_hz: Option<u32>,
 }
 
 #[derive(Default)]
@@ -588,6 +637,7 @@ impl Frontend {
 
     pub fn boot_with(platform: Box<dyn Platform>, sink: Box<dyn crate::audio::AudioSink>) -> Self {
         let now = Instant::now();
+        let root = platform.root().to_path_buf();
         let cart_faces = CartFaces::spawn(platform.root().to_path_buf());
         save_headers_when_changed(platform.root().to_path_buf());
         let lid_root = platform.root().to_path_buf();
@@ -617,12 +667,18 @@ impl Frontend {
             crate::update::clean_baseos(platform.root(), &target, &version);
         }
         crate::boot_time::mark("session");
+        let seals = crate::seals::Seals::spawn(root.clone());
+        let initial_lang = slot_store::read_apex_state(platform.root()).language;
+        let labels = crate::labels::Labels::spawn(root, session.app().carts().cloned().collect());
         let stale_check =
             Self::check_labels(platform.root(), session.app().carts().cloned().collect());
         session
             .app_mut()
             .set_power(Power::new(platform, DOZE_TIMEOUT));
         Frontend {
+            labels,
+            seals,
+            achievements: crate::achievement_ui::Notifications::new(),
             session,
             write_gaps: None,
             start: now,
@@ -664,6 +720,12 @@ impl Frontend {
             invite: Default::default(),
             networks: Default::default(),
             quick_palette: QuickPalette::default(),
+            cheat_names: CheatNames::default(),
+            achievement_names: CheatNames::default(),
+            achievement_val_names: CheatNames::default(),
+            ui_language: initial_lang,
+            apex_cache: slot_store::ApexStateCache::new(),
+            hud_overlay: HudOverlay::default(),
             wallpaper: WallpaperSync::default(),
             picking_faces: PickingSync::default(),
             game_bezel: BezelSync::default(),
@@ -707,14 +769,15 @@ impl Frontend {
         }
         crate::boot_time::mark("cart faces");
         let (tx, rx) = std::sync::mpsc::channel();
+        let lang = self.ui_language;
         let spawned = std::thread::Builder::new()
             .name("slot-ui-faces".into())
             .spawn(move || {
-                let _ = tx.send(UiFaces::build());
+                let _ = tx.send(UiFaces::build(lang));
             });
         match spawned {
             Ok(_) => self.ui_faces = Some(rx),
-            Err(_) => self.place_ui_faces(compositor, UiFaces::build()),
+            Err(_) => self.place_ui_faces(compositor, UiFaces::build(lang)),
         }
         let icons = Icon::ALL
             .iter()
@@ -786,6 +849,11 @@ impl Frontend {
         let heart = slot_ui::heart_face(slot_ui::HEART_SCALE, slot_ui::HEART_INK);
         let id = compositor.create_texture_nearest(heart.w, heart.h, &heart.rgba);
         self.session.app_mut().set_heart_face(id, heart.w, heart.h);
+        let glint = slot_ui::glint_faces()
+            .iter()
+            .map(|f| compositor.create_texture(f.w, f.h, &f.rgba))
+            .collect();
+        self.session.app_mut().set_glint_faces(glint);
         let shadow = cart_shadow();
         let id = compositor.create_texture(shadow.w, shadow.h, &shadow.rgba);
         self.session.app_mut().set_cart_shadow(id);
@@ -1230,7 +1298,12 @@ impl Frontend {
 
     fn draw_screen_list(&mut self, compositor: &mut Compositor, screen: Screen) {
         self.draws.clear();
+        self.achievements.update(&mut self.session, compositor);
         self.session.app().draw_screen(screen, &mut self.draws);
+        if screen == Screen::Top {
+            self.achievements.draw(&self.session, &mut self.draws);
+            self.draw_hud_overlay(compositor);
+        }
         if screen == Screen::Top || self.draws.iter().any(|d| matches!(d, Draw::Game)) {
             self.ds
                 .swap_game(&mut self.draws, &self.session, compositor, screen);
@@ -1256,6 +1329,7 @@ impl Frontend {
         compositor.set_contrast(self.session.app().contrast());
         compositor.set_picture(self.session.app().picture_rect());
         compositor.set_screen_effect(self.session.app().screen_effect());
+        compositor.set_authentic_screen(authentic_screen(self.session.app()));
         compositor.set_lcd(self.session.app().lcd());
         compositor.set_frame_blend(self.session.app().frame_blend());
         compositor.set_shake(self.session.app().screen_shake());
@@ -1281,8 +1355,11 @@ impl Frontend {
             let launch = self.session.launches();
             self.picture_is(Picture::Game(launch, frame.cut()), compositor);
             compositor.upload_game(&frame);
+            crate::latency::picture(&frame);
             crate::latency::taken();
         }
+        self.sync_labels(compositor);
+        self.sync_seals();
         self.cart_faces.sync(self.session.app_mut(), compositor);
         sync_clock(self.session.app_mut(), compositor, &mut self.clocks);
         sync_box_art(self.session.app_mut(), compositor, &mut self.box_art);
@@ -1324,10 +1401,26 @@ impl Frontend {
         sync_invite(self.session.app_mut(), compositor, &mut self.invite);
         self.networks.sync(self.session.app_mut(), compositor);
         sync_quick_palette(self.session.app_mut(), compositor, &mut self.quick_palette);
+        sync_cheat_names(self.session.app_mut(), compositor, &mut self.cheat_names);
+        sync_achievement_names(
+            self.session.app_mut(),
+            compositor,
+            &mut self.achievement_names,
+            &mut self.achievement_val_names,
+        );
+        self.sync_ui_language(compositor);
         sync_wallpaper(self.session.app_mut(), compositor, &mut self.wallpaper);
         sync_picking(self.session.app_mut(), compositor, &mut self.picking_faces);
         sync_game_bezel(self.session.app_mut(), compositor, &mut self.game_bezel);
-        compositor.set_game_bezel(self.session.app().shown_game_bezel());
+        let app = self.session.app();
+        let bezel = app.shown_game_bezel();
+        compositor.set_game_bezel(bezel);
+        let bezel_glass = bezel.is_some()
+            && self.game_bezel.image.as_ref().is_some_and(|image| {
+                image.1 == BezelPick::Default && image.2.is_some_and(BezelArt::authentic)
+            });
+        let reflection = app.reflection(app.playing_platform());
+        compositor.set_authentic_glass(!bezel_glass && reflection, !bezel_glass);
         sync_overlay(
             self.session.app_mut(),
             compositor,
@@ -1398,12 +1491,58 @@ impl Frontend {
         self.session.set_driven(true);
     }
 
-    pub fn fix_present(&mut self) {
-        self.session.set_fixed_present(true);
+    pub fn cpu_governor(&self) -> slot_power::CpuGovernor {
+        self.session.cpu_governor()
     }
 
-    pub fn step_emulator(&self, present: Duration, timeout: Duration) -> bool {
-        self.session.step_emulator(present, timeout)
+    pub fn frame_clock(&self) -> crate::pacing::FrameClock {
+        self.session.frame_clock()
+    }
+
+    pub fn step_emulator(&self, timeout: Duration) -> bool {
+        self.session.step_emulator(timeout)
+    }
+
+    /// At most one texture upload per frame. The worker already decoded and drew it.
+    fn sync_labels(&mut self, compositor: &mut Compositor) {
+        let Some(ready) = self.labels.take() else {
+            return;
+        };
+        let Some(path) = ready.cart.label else {
+            return;
+        };
+        let app = self.session.app_mut();
+        for tex in app.attach_label(&ready.cart.rom, path) {
+            compositor.update_texture(tex, ready.face.w, ready.face.h, &ready.face.rgba);
+        }
+        if self.core_asked.as_ref() == Some(&(ready.cart.platform, ready.cart.stem.clone()))
+            || self.core_built.as_ref() == Some(&(ready.cart.platform, ready.cart.stem.clone()))
+        {
+            self.core_asked = None;
+            self.core_built = None;
+        }
+    }
+
+    /// Before the cart faces sync, so a cart sealed on screen is redrawn in the same frame.
+    fn sync_seals(&mut self) {
+        let generation = self.session.achievement_cache_generation();
+        let Some((ready, news)) = self.seals.poll(generation) else {
+            return;
+        };
+        for stem in self.session.app_mut().seal(&ready, news) {
+            if self
+                .core_asked
+                .as_ref()
+                .is_some_and(|(_, name)| name == &stem)
+                || self
+                    .core_built
+                    .as_ref()
+                    .is_some_and(|(_, name)| name == &stem)
+            {
+                self.core_asked = None;
+                self.core_built = None;
+            }
+        }
     }
 
     pub fn rebuilding_labels(&self) -> bool {
@@ -1585,11 +1724,11 @@ impl Frontend {
     }
 
     pub fn powering_off(&self) -> bool {
-        self.session.app().ready_to_power_off()
+        self.session.app().ready_to_power_off() && self.session.achievement_flush_ready()
     }
 
     pub fn restarting(&self) -> bool {
-        self.session.app().ready_to_restart()
+        self.session.app().ready_to_restart() && self.session.achievement_flush_ready()
     }
 
     pub fn restart(&mut self) {
@@ -1607,7 +1746,7 @@ impl Frontend {
     }
 
     pub fn repairing(&self) -> bool {
-        self.session.app().ready_to_repair()
+        self.session.app().ready_to_repair() && self.session.achievement_flush_ready()
     }
 
     pub fn repair(&mut self) {
@@ -1624,6 +1763,24 @@ impl Frontend {
         self.session.app_mut().flush_resume();
         self.session.app_mut().settle_saves();
         self.session.app_mut().clear_loading_mark();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !self.session.achievement_flush_ready() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn authentic_screen(app: &App) -> slot_gfx::Screen {
+    match app.playing_platform() {
+        Console::Gb => match app.gb_model() {
+            slot_store::GbModel::Dmg => slot_gfx::Screen::Dmg,
+            slot_store::GbModel::Pocket => slot_gfx::Screen::Pocket,
+            slot_store::GbModel::Light => slot_gfx::Screen::Light,
+        },
+        Console::Gbc => slot_gfx::Screen::Gbc,
+        Console::Gba | Console::Gbav => slot_gfx::Screen::Gba,
+        #[cfg(feature = "nds")]
+        Console::Nds => slot_gfx::Screen::Gba,
     }
 }
 
@@ -1687,7 +1844,7 @@ struct UiFaces {
 }
 
 impl UiFaces {
-    fn build() -> Self {
+    fn build(lang: slot_store::Language) -> Self {
         UiFaces {
             link_badges: LinkBadge::FACES
                 .iter()
@@ -1702,24 +1859,30 @@ impl UiFaces {
             shutdown: PowerChoice::ALL
                 .iter()
                 .map(|c| {
-                    menu_face(match c {
-                        PowerChoice::Restart => "Restarting",
-                        PowerChoice::PowerOff => "Powering Down",
-                        PowerChoice::Repair => "Repairing SD Card",
-                    })
+                    menu_face(slot_ui::i18n::tr(
+                        lang,
+                        match c {
+                            PowerChoice::Restart => "Restarting",
+                            PowerChoice::PowerOff => "Powering Down",
+                            PowerChoice::Repair => "Repairing SD Card",
+                        },
+                    ))
                 })
                 .collect(),
             quick_labels: QuickRow::ALL
                 .iter()
-                .map(|r| [false, true].map(|lit| quick_label_face(*r, lit)))
+                .map(|r| [false, true].map(|lit| slot_ui::quick_label_face_lang(*r, lit, lang)))
                 .collect(),
             quick_pointer: quick_pointer_face(),
             quick_values: QuickValue::ALL
                 .iter()
-                .map(|v| [false, true].map(|lit| quick_value_face(v.text(), lit)))
+                .map(|v| {
+                    let label = slot_ui::i18n::tr(lang, v.text());
+                    [false, true].map(|lit| quick_value_face(label, lit))
+                })
                 .collect(),
-            quick_legend: quick_legend_faces(footer_ink(false)),
-            quick_legend_light: quick_legend_faces(footer_ink(true)),
+            quick_legend: quick_legend_faces_lang(footer_ink(false), lang),
+            quick_legend_light: quick_legend_faces_lang(footer_ink(true), lang),
             descriptions: [
                 quick_description_face(&["Supports single button and MENU+button."]),
                 quick_description_face(&["Supports single button and two button chords."]),
@@ -1771,7 +1934,7 @@ impl UiFaces {
                 let [not_now, repair] = repair_legends(footer_ink(false));
                 vec![
                     menu_face("Repair the SD card?"),
-                    menu_detail_face("slot restarts when it is done."),
+                    menu_detail_face("slotty restarts when it is done."),
                     not_now,
                     repair,
                 ]
@@ -2149,7 +2312,14 @@ fn sync_game_bezel(app: &mut App, compositor: &mut Compositor, state: &mut Bezel
     let (w, h) = app.game_bezel_size();
     let last = state.image.as_ref().and_then(|image| image.2);
     let art = bezel_key(&pick, app.bezel_art(), last);
-    let shown = (platform, pick, art, (w, h));
+    let shown = (
+        platform,
+        pick,
+        art,
+        (w, h),
+        app.authentic(platform),
+        app.reflection(platform),
+    );
     if state.image.as_ref() != Some(&shown) {
         let rgba = match &shown.1 {
             BezelPick::None | BezelPick::Ags102 => None,
@@ -2170,6 +2340,17 @@ fn sync_game_bezel(app: &mut App, compositor: &mut Compositor, state: &mut Bezel
                 .map(|rgba| slot_gfx::bezel_column(rgba, (w, h)))
                 .unwrap_or_default(),
         );
+        // Authentic's own bezels carry the window's shadow already.
+        let own_shadow = shown.1 == BezelPick::Default && shown.2.is_some_and(BezelArt::authentic);
+        let rgba = rgba.map(|mut rgba| {
+            if shown.4 && !own_shadow {
+                cast_screen_shadow(&mut rgba, w, h);
+            }
+            if own_shadow && !shown.5 {
+                clear_glass_reflection(&mut rgba, w, h);
+            }
+            rgba
+        });
         let tex = rgba.map(|rgba| match state.tex {
             Some(id) => {
                 compositor.update_texture(id, w, h, &rgba);
@@ -2522,6 +2703,208 @@ fn sync_quick_clock(app: &mut App, compositor: &mut Compositor, state: &mut Quic
     state.shown = text;
 }
 
+fn sync_cheat_names(app: &mut App, compositor: &mut Compositor, state: &mut CheatNames) {
+    if app.in_game_menu() != Some(QuickRow::CheatList) {
+        return;
+    }
+    let names = app.cheat_names();
+    if names == state.shown && app.has_cheat_faces() {
+        return;
+    }
+    state
+        .texes
+        .resize(state.texes.len().max(names.len()), [None; 2]);
+    let faces = names
+        .iter()
+        .zip(&mut state.texes)
+        .map(|(name, texes)| {
+            [false, true].map(|lit| {
+                let f = cheat_name_face(name, lit);
+                let (w, h) = (f.w, f.h);
+                (upload(compositor, &mut texes[lit as usize], f), w, h)
+            })
+        })
+        .collect();
+    state.shown = names.into_iter().map(str::to_owned).collect();
+    app.set_cheat_faces(faces);
+}
+
+fn sync_achievement_names(
+    app: &mut App,
+    compositor: &mut Compositor,
+    state: &mut CheatNames,
+    val_state: &mut CheatNames,
+) {
+    if app.in_game_menu() != Some(QuickRow::AchievementList) {
+        return;
+    }
+    let pairs = app.achievement_pairs();
+    let keys: Vec<String> = pairs.iter().map(|(k, _)| (*k).to_string()).collect();
+    let vals: Vec<String> = pairs.iter().map(|(_, v)| (*v).to_string()).collect();
+    if keys == state.shown && vals == val_state.shown && app.has_achievement_faces() {
+        return;
+    }
+    state
+        .texes
+        .resize(state.texes.len().max(keys.len()), [None; 2]);
+    val_state
+        .texes
+        .resize(val_state.texes.len().max(vals.len()), [None; 2]);
+    let faces = keys
+        .iter()
+        .zip(&mut state.texes)
+        .map(|(name, texes)| {
+            [false, true].map(|lit| {
+                let f = slot_ui::list_line_face(name, lit, 470.0);
+                let (w, h) = (f.w, f.h);
+                (upload(compositor, &mut texes[lit as usize], f), w, h)
+            })
+        })
+        .collect();
+    let val_faces = vals
+        .iter()
+        .zip(&mut val_state.texes)
+        .map(|(name, texes)| {
+            if name.is_empty() {
+                return None;
+            }
+            Some([false, true].map(|lit| {
+                let f = slot_ui::list_line_face(name, lit, 145.0);
+                let (w, h) = (f.w, f.h);
+                (upload(compositor, &mut texes[lit as usize], f), w, h)
+            }))
+        })
+        .collect();
+    state.shown = keys;
+    val_state.shown = vals;
+    app.set_achievement_faces(faces, val_faces);
+}
+
+impl Frontend {
+    fn sync_ui_language(&mut self, compositor: &mut Compositor) {
+        let Some(root) = self.session.app().root() else {
+            return;
+        };
+        let lang = self.apex_cache.get(root).language;
+        if lang == self.ui_language {
+            return;
+        }
+        self.ui_language = lang;
+        if let Some(faces) = self.session.app_mut().quick_menu_faces_mut() {
+            for (r, pair) in QuickRow::ALL.iter().zip(faces.labels.iter_mut()) {
+                for lit in [false, true] {
+                    let f = slot_ui::quick_label_face_lang(*r, lit, lang);
+                    let tex = compositor.create_texture(f.w, f.h, &f.rgba);
+                    pair[lit as usize] = (tex, f.w, f.h);
+                }
+            }
+            for (v, pair) in QuickValue::ALL.iter().zip(faces.values.iter_mut()) {
+                let label = slot_ui::i18n::tr(lang, v.text());
+                for lit in [false, true] {
+                    let f = quick_value_face(label, lit);
+                    let tex = compositor.create_texture(f.w, f.h, &f.rgba);
+                    pair[lit as usize] = (tex, f.w, f.h);
+                }
+            }
+            for (light, slot) in [(false, &mut faces.legend), (true, &mut faces.legend_light)] {
+                let built = quick_legend_faces_lang(footer_ink(light), lang);
+                for (dst, f) in slot.iter_mut().zip(built) {
+                    let tex = compositor.create_texture(f.w, f.h, &f.rgba);
+                    *dst = (tex, f.w);
+                }
+            }
+        }
+    }
+
+    fn draw_hud_overlay(&mut self, compositor: &mut Compositor) {
+        let Some(root) = self.session.app().root() else {
+            return;
+        };
+        if !self.apex_cache.get(root).show_hud {
+            return;
+        }
+        let now = Instant::now();
+        self.hud_overlay.render_frames += 1;
+        match self.hud_overlay.render_fps_since {
+            Some((at, from)) if now.duration_since(at) >= Duration::from_secs(1) => {
+                self.hud_overlay.render_fps = self.hud_overlay.render_frames.saturating_sub(from)
+                    as f32
+                    / now.duration_since(at).as_secs_f32();
+                self.hud_overlay.render_fps_since = Some((now, self.hud_overlay.render_frames));
+            }
+            Some(_) => {}
+            None => {
+                self.hud_overlay.render_fps_since = Some((now, self.hud_overlay.render_frames));
+            }
+        }
+        let published = self.session.frames_published();
+        match self.hud_overlay.fps_since {
+            Some((at, from)) if now.duration_since(at) >= Duration::from_secs(1) => {
+                self.hud_overlay.fps_val =
+                    published.saturating_sub(from) as f32 / now.duration_since(at).as_secs_f32();
+                self.hud_overlay.fps_since = Some((now, published));
+            }
+            Some(_) => {}
+            None => self.hud_overlay.fps_since = Some((now, published)),
+        }
+        let shown_fps = if self.session.has_core() {
+            self.hud_overlay.fps_val
+        } else {
+            self.hud_overlay.render_fps
+        };
+        let hz = self.session.app().refresh_hz();
+        let snap = self.hud_overlay.telemetry.sample(now);
+        let base = snap.format_hud(shown_fps);
+        let text = if base.is_empty() {
+            format!("{hz}Hz")
+        } else {
+            format!("{hz}Hz  {base}")
+        };
+        if text != self.hud_overlay.last_text {
+            let w = (text.chars().count() as u32 * 8 + 16).clamp(80, 360);
+            let h = 22u32;
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            if let Some(font) = slot_ui::text::label_font() {
+                let layout = slot_ui::text::fit(font, &text, (w - 8) as f32, 1, 12.0, 12.0);
+                slot_ui::text::draw_centred(&mut rgba, w, h, &layout, [0xf6, 0xf4, 0xef]);
+            }
+            let tex = match self.hud_overlay.tex {
+                Some(id) if self.hud_overlay.size == (w, h) => {
+                    compositor.update_texture(id, w, h, &rgba);
+                    id
+                }
+                _ => compositor.create_texture(w, h, &rgba),
+            };
+            self.hud_overlay.tex = Some(tex);
+            self.hud_overlay.size = (w, h);
+            self.hud_overlay.last_text = text;
+        }
+        if let Some(tex) = self.hud_overlay.tex {
+            let (w, h) = (
+                self.hud_overlay.size.0 as f32,
+                self.hud_overlay.size.1 as f32,
+            );
+            let x = self.session.app().canvas().w - w - 10.0;
+            let y = 10.0;
+            self.draws.push(Draw::Rect {
+                x,
+                y,
+                w,
+                h,
+                colour: [0.0, 0.0, 0.0, 0.62],
+            });
+            self.draws.push(Draw::Tex {
+                x,
+                y,
+                w,
+                h,
+                tex,
+                alpha: 0.95,
+            });
+        }
+    }
+}
+
 fn sync_quick_network(app: &mut App, compositor: &mut Compositor, state: &mut QuickClock) {
     if app.quick_menu().is_none() {
         return;
@@ -2779,10 +3162,12 @@ fn sync_about(app: &mut App, compositor: &mut Compositor, state: &mut AboutFace)
         return;
     }
     let battery = app.battery().map(|b| b.percent);
-    if state.tex.is_some() && state.battery == battery {
+    let refresh_hz = Some(app.refresh_hz());
+    if state.tex.is_some() && state.battery == battery && state.refresh_hz == refresh_hz {
         return;
     }
     state.battery = battery;
+    state.refresh_hz = refresh_hz;
     let build = Build::current();
     let baseos = crate::baseos::var("BASEOS_VERSION");
     let model = crate::baseos::var("BASEOS_MODEL").unwrap_or_default();
@@ -2792,6 +3177,7 @@ fn sync_about(app: &mut App, compositor: &mut Compositor, state: &mut AboutFace)
         version: build.version,
         baseos: baseos.as_deref(),
         model: &model,
+        refresh_hz,
     };
     let face = match crate::baseos::var("BASEOS_TARGET").as_deref() {
         Some("rgdsplus") => slot_ui::ds_sticker_face(&fields),
@@ -2830,7 +3216,12 @@ fn sync_core_picker(
         return;
     };
     let made = Some((faces.platform, faces.stem.clone()));
-    if highlighted != made || *built == highlighted {
+    if highlighted != made
+        || *built == highlighted
+        || !app
+            .carts()
+            .any(|cart| cart.platform == faces.platform && faces.is_for(cart))
+    {
         return;
     }
     let interior_id = upload_rgba(

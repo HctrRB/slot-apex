@@ -23,11 +23,13 @@ pub fn install() {
         }
     }
     #[cfg(not(feature = "host"))]
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = on_stop as *const () as usize;
-        libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = on_stop as *const () as usize;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(sig, &action, std::ptr::null_mut());
+        }
     }
 }
 
@@ -83,6 +85,20 @@ extern "C" fn on_crash(sig: i32, info: *mut libc::siginfo_t, ctx: *mut c_void) {
     let _ = writeln!(line);
     unsafe {
         libc::write(2, line.buf.as_ptr() as *const c_void, line.len);
+        #[cfg(target_os = "linux")]
+        {
+            let crash_log = b"/mnt/sdcard/Logs/crash.log\0";
+            let fd = libc::open(
+                crash_log.as_ptr() as *const libc::c_char,
+                libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
+                0o644,
+            );
+            if fd >= 0 {
+                let _ = libc::write(fd, line.buf.as_ptr() as *const c_void, line.len);
+                let _ = libc::fsync(fd);
+                let _ = libc::close(fd);
+            }
+        }
         libc::raise(sig);
     }
 }
