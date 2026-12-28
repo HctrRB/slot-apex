@@ -719,6 +719,13 @@ pub struct App {
     achievement_row: usize,
     achievement_faces: Vec<[(TexId, u32, u32); 2]>,
     achievement_val_faces: Vec<Option<FacePair>>,
+    bt_rows: Vec<(String, String)>,
+    bt_row: usize,
+    bt_devices: Vec<crate::bt::BtDevice>,
+    bt_status_label: String,
+    bt_faces: Vec<[(TexId, u32, u32); 2]>,
+    bt_val_faces: Vec<Option<FacePair>>,
+    quick_bt_faces: Option<[(TexId, u32, u32); 2]>,
     apex_snapshot: slot_store::ApexState,
     auto_dimmed: bool,
     palette_live: bool,
@@ -1266,6 +1273,13 @@ impl App {
             achievement_row: 0,
             achievement_faces: Vec::new(),
             achievement_val_faces: Vec::new(),
+            bt_rows: Vec::new(),
+            bt_row: 0,
+            bt_devices: Vec::new(),
+            bt_status_label: String::new(),
+            bt_faces: Vec::new(),
+            bt_val_faces: Vec::new(),
+            quick_bt_faces: None,
             apex_snapshot: slot_store::ApexState::default(),
             auto_dimmed: false,
             palette_live: false,
@@ -3051,6 +3065,9 @@ impl App {
             | QuickRow::FetchArt
             | QuickRow::Network
             | QuickRow::Wifi
+            | QuickRow::Bluetooth
+            | QuickRow::PlayBluetooth
+            | QuickRow::BluetoothList
             | QuickRow::Networks
             | QuickRow::CheckUpdates
             | QuickRow::Server
@@ -5751,7 +5768,11 @@ impl App {
             // (or in host tests where apex.state doesn't exist? Keep host tests compatible if FakeBle is injected!).
             !slot_store::apex_state_path(r).is_file() || self.apex_cache.get(r).bluetooth_enabled
         });
-        if !bt_wanted || self.shutting_down() || matches!(self.phase, Phase::Doze { .. }) {
+        if !bt_wanted
+            || crate::bt::is_powered()
+            || self.shutting_down()
+            || matches!(self.phase, Phase::Doze { .. })
+        {
             self.ble_warm_at = None;
             if std::mem::take(&mut self.ble_warm) && !self.ble_on {
                 self.ble.set(BleWant::Off);
@@ -6637,6 +6658,9 @@ impl App {
     }
 
     fn quick_menu_input(&mut self, row: QuickRow, action: Action) {
+        if row == QuickRow::BluetoothList {
+            return self.bt_list_input(action, false);
+        }
         if row.binds() {
             match action {
                 Action::GbaDown(Btn::A) => return self.start_capture(row),
@@ -6737,6 +6761,9 @@ impl App {
         if row == QuickRow::AchievementList {
             return self.achievement_list_input(action);
         }
+        if row == QuickRow::BluetoothList {
+            return self.bt_list_input(action, true);
+        }
         let hidden = self.in_game_hidden();
         let hidden = &hidden[..];
         if row.binds() {
@@ -6780,6 +6807,13 @@ impl App {
             QuickRow::Achievements => {
                 self.achievement_row = 0;
                 self.in_game_menu = Some(QuickRow::AchievementList);
+            }
+            QuickRow::Bluetooth | QuickRow::PlayBluetooth => {
+                self.bt_row = 0;
+                if let Some(root) = self.root() {
+                    crate::bt::service(root).refresh();
+                }
+                self.in_game_menu = Some(QuickRow::BluetoothList);
             }
             QuickRow::Guide => self.open_guide(),
             QuickRow::ExitGame => self.eject(),
@@ -6849,6 +6883,136 @@ impl App {
             Action::Polaroids => self.double_tap_states(),
             _ => {}
         }
+    }
+
+    fn bt_list_input(&mut self, action: Action, in_game: bool) {
+        let count = self.bt_rows.len().max(1);
+        match action {
+            Action::GbaDown(Btn::Up) => {
+                self.bt_row = (self.bt_row + count - 1) % count;
+            }
+            Action::GbaDown(Btn::Down) => {
+                self.bt_row = (self.bt_row + 1) % count;
+            }
+            Action::GbaDown(Btn::B) => {
+                if in_game {
+                    self.in_game_menu = Some(QuickRow::PlayBluetooth);
+                } else {
+                    self.phase = Phase::QuickMenu {
+                        row: QuickRow::Bluetooth,
+                    };
+                }
+            }
+            Action::QuickMenu if in_game => self.tap_in_game_menu(None),
+            Action::QuickMenu => self.phase = Phase::Shelf,
+            Action::Polaroids if in_game => self.double_tap_states(),
+            Action::GbaDown(Btn::Y) => {
+                if let Some(root) = self.root() {
+                    crate::bt::service(root).scan(8);
+                }
+            }
+            Action::GbaDown(Btn::X) => {
+                if self.bt_row >= 2 {
+                    if let Some(dev) = self.bt_devices.get(self.bt_row - 2) {
+                        if dev.paired || dev.connected {
+                            if let Some(root) = self.root() {
+                                let _ = crate::bt::service(root).forget(&dev.mac);
+                            }
+                        }
+                    }
+                }
+            }
+            Action::GbaDown(Btn::Left | Btn::Right) if self.bt_row == 0 => {
+                if let Some(root) = self.root() {
+                    let svc = crate::bt::service(root);
+                    if svc.snapshot().powered {
+                        svc.power_off();
+                    } else {
+                        svc.power_on();
+                    }
+                }
+            }
+            Action::GbaDown(Btn::A) => {
+                let Some(root) = self.root() else {
+                    return;
+                };
+                let svc = crate::bt::service(root);
+                if self.bt_row == 0 {
+                    if svc.snapshot().powered {
+                        svc.power_off();
+                    } else {
+                        svc.power_on();
+                    }
+                } else if self.bt_row == 1 {
+                    svc.scan(8);
+                } else if let Some(dev) = self.bt_devices.get(self.bt_row - 2) {
+                    if dev.connected {
+                        let _ = svc.disconnect(&dev.mac);
+                    } else if dev.paired {
+                        let _ = svc.connect(&dev.mac);
+                    } else {
+                        let _ = svc.pair(&dev.mac);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn set_bt_state(
+        &mut self,
+        status_label: String,
+        rows: Vec<(String, String)>,
+        devices: Vec<crate::bt::BtDevice>,
+    ) {
+        self.bt_status_label = status_label;
+        let max_row = rows.len().saturating_sub(1);
+        if self.bt_row > max_row {
+            self.bt_row = max_row;
+        }
+        self.bt_rows = rows;
+        self.bt_devices = devices;
+    }
+
+    pub fn bt_status_label(&self) -> &str {
+        if self.bt_status_label.is_empty() {
+            if self.apex_snapshot.language == slot_store::Language::Spanish {
+                "Apagado"
+            } else {
+                "Off"
+            }
+        } else {
+            &self.bt_status_label
+        }
+    }
+
+    pub fn bt_pairs(&self) -> Vec<(&str, &str)> {
+        if self.bt_rows.is_empty() {
+            let es = self.apex_snapshot.language == slot_store::Language::Spanish;
+            vec![("Bluetooth", if es { "Apagado" } else { "Off" })]
+        } else {
+            self.bt_rows
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect()
+        }
+    }
+
+    pub fn set_bt_faces(
+        &mut self,
+        faces: Vec<[(TexId, u32, u32); 2]>,
+        values: Vec<Option<FacePair>>,
+    ) {
+        self.bt_faces = faces;
+        self.bt_val_faces = values;
+    }
+
+    pub fn has_bt_faces(&self) -> bool {
+        !self.bt_faces.is_empty()
+    }
+
+    pub fn set_quick_bt_faces(&mut self, dim: (TexId, u32, u32), lit: (TexId, u32, u32)) {
+        self.quick_bt_faces = Some([dim, lit]);
     }
 
     pub fn apex_snapshot(&self) -> &slot_store::ApexState {
@@ -7058,6 +7222,15 @@ impl App {
             QuickRow::CheckUpdates => self.open_check_for_updates(),
             QuickRow::Server => self.open_server(),
             QuickRow::WifiPower => self.set_wifi_off(!self.state.wifi_off),
+            QuickRow::Bluetooth => {
+                self.bt_row = 0;
+                if let Some(root) = self.root() {
+                    crate::bt::service(root).refresh();
+                }
+                self.phase = Phase::QuickMenu {
+                    row: QuickRow::BluetoothList,
+                };
+            }
             QuickRow::Networks => self.open_networks(),
             QuickRow::RommProtocol | QuickRow::RommSelfSigned => self.change_setting(row, true),
             QuickRow::Nickname => {
@@ -7162,6 +7335,8 @@ impl App {
             | QuickRow::CheatList
             | QuickRow::Achievements
             | QuickRow::AchievementList
+            | QuickRow::PlayBluetooth
+            | QuickRow::BluetoothList
             | QuickRow::ApexPerf
             | QuickRow::ApexHud
             | QuickRow::ApexSpeakerEq
@@ -7611,6 +7786,9 @@ impl App {
             | QuickRow::RommDisconnect
             | QuickRow::RefreshRate
             | QuickRow::Nickname
+            | QuickRow::Bluetooth
+            | QuickRow::PlayBluetooth
+            | QuickRow::BluetoothList
             | QuickRow::Server => return,
             #[cfg(feature = "nds")]
             QuickRow::FetchBoxArt => return,
@@ -9097,6 +9275,30 @@ impl App {
                 return;
             }
             Phase::QuickMenu { .. } if self.keyboard.is_some() => self.draw_networks(out),
+            Phase::QuickMenu {
+                row: QuickRow::BluetoothList,
+            } => {
+                slot_ui::draw_menu_ground(self.canvas(), self.menu_ground(), out);
+                slot_ui::CheatPage {
+                    selected: self.bt_row,
+                    on: &[],
+                    names: &self.bt_faces,
+                    values: &self.bt_val_faces,
+                    faces: self.quick_menu_faces.as_ref(),
+                    footer_top: self.canvas().h - MOUTH_H,
+                    canvas: self.canvas(),
+                }
+                .draw(out);
+                if !self.two_panels {
+                    slot_ui::draw_corners(
+                        self.canvas(),
+                        self.gauge(),
+                        self.hud_bolt,
+                        self.shelf_clock,
+                        out,
+                    );
+                }
+            }
             Phase::QuickMenu { row } => {
                 QuickMenu {
                     row: *row,
@@ -9107,6 +9309,7 @@ impl App {
                     clock: self.quick_clock_faces,
                     wallpaper: self.quick_wallpaper_faces,
                     networks: self.quick_network_faces,
+                    bluetooth: self.quick_bt_faces,
                     romm: self.quick_romm_faces,
                     kid_shelf: self.quick_kid_shelf_faces,
                     nickname: self.quick_nickname_faces,
@@ -9347,6 +9550,17 @@ impl App {
                     canvas: self.canvas(),
                 }
                 .draw(out);
+            } else if row == QuickRow::BluetoothList {
+                slot_ui::CheatPage {
+                    selected: self.bt_row,
+                    on: &[],
+                    names: &self.bt_faces,
+                    values: &self.bt_val_faces,
+                    faces: self.quick_menu_faces.as_ref(),
+                    footer_top,
+                    canvas: self.canvas(),
+                }
+                .draw(out);
             } else {
                 QuickMenu {
                     row,
@@ -9357,6 +9571,7 @@ impl App {
                     clock: None,
                     wallpaper: None,
                     networks: None,
+                    bluetooth: self.quick_bt_faces,
                     romm: [None; 4],
                     kid_shelf: None,
                     nickname: None,

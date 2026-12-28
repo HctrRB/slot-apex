@@ -20,6 +20,7 @@ pub mod boot_video;
 pub mod boot_video_player;
 pub mod bootlogo;
 pub mod box_art;
+pub mod bt;
 pub mod build_info;
 pub mod cable;
 pub mod card_log;

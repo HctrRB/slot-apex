@@ -89,6 +89,10 @@ pub struct Frontend {
     cheat_names: CheatNames,
     achievement_names: CheatNames,
     achievement_val_names: CheatNames,
+    bt_names: CheatNames,
+    bt_val_names: CheatNames,
+    quick_bt: QuickClock,
+    bt_polled: Option<Instant>,
     ui_language: slot_store::Language,
     apex_cache: slot_store::ApexStateCache,
     hud_overlay: HudOverlay,
@@ -723,6 +727,10 @@ impl Frontend {
             cheat_names: CheatNames::default(),
             achievement_names: CheatNames::default(),
             achievement_val_names: CheatNames::default(),
+            bt_names: CheatNames::default(),
+            bt_val_names: CheatNames::default(),
+            quick_bt: QuickClock::default(),
+            bt_polled: None,
             ui_language: initial_lang,
             apex_cache: slot_store::ApexStateCache::new(),
             hud_overlay: HudOverlay::default(),
@@ -1407,6 +1415,14 @@ impl Frontend {
             compositor,
             &mut self.achievement_names,
             &mut self.achievement_val_names,
+        );
+        sync_bluetooth(
+            self.session.app_mut(),
+            compositor,
+            &mut self.quick_bt,
+            &mut self.bt_names,
+            &mut self.bt_val_names,
+            &mut self.bt_polled,
         );
         self.sync_ui_language(compositor);
         sync_wallpaper(self.session.app_mut(), compositor, &mut self.wallpaper);
@@ -2782,6 +2798,198 @@ fn sync_achievement_names(
     state.shown = keys;
     val_state.shown = vals;
     app.set_achievement_faces(faces, val_faces);
+}
+
+fn sync_bluetooth(
+    app: &mut App,
+    compositor: &mut Compositor,
+    quick_bt: &mut QuickClock,
+    state: &mut CheatNames,
+    val_state: &mut CheatNames,
+    polled: &mut Option<Instant>,
+) {
+    let in_menu = app.quick_menu().is_some() || app.in_game_menu().is_some();
+    let in_list = app.quick_menu() == Some(QuickRow::BluetoothList)
+        || app.in_game_menu() == Some(QuickRow::BluetoothList);
+    if !in_menu && !in_list {
+        return;
+    }
+    let due = polled.is_none_or(|t| t.elapsed() >= Duration::from_millis(350));
+    if due {
+        *polled = Some(Instant::now());
+        if let Some(root) = app.root() {
+            let snap = crate::bt::service(root).snapshot();
+            let es = app.apex_snapshot().language == slot_store::Language::Spanish;
+            let status_label = if let Some(b) = snap.busy.as_deref() {
+                match (b, es) {
+                    ("starting", true) => "Iniciando...",
+                    ("starting", false) => "Starting...",
+                    ("stopping", true) => "Apagando...",
+                    ("stopping", false) => "Stopping...",
+                    ("scanning", true) => "Buscando...",
+                    ("scanning", false) => "Scanning...",
+                    ("pairing", true) => "Emparejando...",
+                    ("pairing", false) => "Pairing...",
+                    ("connecting", true) => "Conectando...",
+                    ("connecting", false) => "Connecting...",
+                    ("disconnecting", true) => "Desconectando...",
+                    ("disconnecting", false) => "Disconnecting...",
+                    ("forgetting", true) => "Olvidando...",
+                    ("forgetting", false) => "Forgetting...",
+                    _ if es => "Ocupado...",
+                    _ => "Busy...",
+                }
+                .to_string()
+            } else if !snap.powered {
+                if es { "Apagado" } else { "Off" }.to_string()
+            } else if let Some(name) = snap.active_audio_name.as_deref() {
+                name.to_string()
+            } else if let Some(dev) = snap.devices.iter().find(|d| d.connected) {
+                dev.name.clone()
+            } else {
+                if es { "Encendido" } else { "On" }.to_string()
+            };
+
+            let mut rows: Vec<(String, String)> = Vec::new();
+            let power_val = if snap.busy.as_deref() == Some("starting") {
+                if es {
+                    "Iniciando..."
+                } else {
+                    "Starting..."
+                }
+            } else if snap.busy.as_deref() == Some("stopping") {
+                if es {
+                    "Apagando..."
+                } else {
+                    "Stopping..."
+                }
+            } else if snap.powered {
+                if es {
+                    "Encendido"
+                } else {
+                    "On"
+                }
+            } else if es {
+                "Apagado"
+            } else {
+                "Off"
+            };
+            rows.push(("Bluetooth".to_string(), power_val.to_string()));
+            if snap.powered {
+                let scan_label = if es {
+                    "Buscar dispositivos"
+                } else {
+                    "Scan for devices"
+                };
+                let scan_val = if snap.busy.as_deref() == Some("scanning") {
+                    if es {
+                        "Buscando..."
+                    } else {
+                        "Scanning..."
+                    }
+                } else if es {
+                    "Pulsar A / Y"
+                } else {
+                    "Press A / Y"
+                };
+                rows.push((scan_label.to_string(), scan_val.to_string()));
+                if let Some(err) = snap.error.as_deref() {
+                    rows.push((format!("! {err}"), String::new()));
+                }
+                for d in &snap.devices {
+                    let tag = if d.is_audio() {
+                        "[Audio]"
+                    } else if d.is_controller() {
+                        if es {
+                            "[Mando]"
+                        } else {
+                            "[Pad]"
+                        }
+                    } else {
+                        "[BT]"
+                    };
+                    let state_txt = if d.connected {
+                        if es {
+                            "Conectado"
+                        } else {
+                            "Connected"
+                        }
+                    } else if d.paired {
+                        if es {
+                            "Guardado"
+                        } else {
+                            "Paired"
+                        }
+                    } else if es {
+                        "Nuevo"
+                    } else {
+                        "New"
+                    };
+                    rows.push((format!("{tag} {}", d.name), state_txt.to_string()));
+                }
+            } else if let Some(err) = snap.error.as_deref() {
+                rows.push((format!("! {err}"), String::new()));
+            }
+            app.set_bt_state(status_label, rows, snap.devices);
+        }
+    }
+
+    let bt_label = app.bt_status_label().to_string();
+    if bt_label != quick_bt.shown {
+        let (dim, lit) = (
+            quick_value_face(&bt_label, false),
+            quick_value_face(&bt_label, true),
+        );
+        let (dw, dh, lw, lh) = (dim.w, dim.h, lit.w, lit.h);
+        let dtex = upload(compositor, &mut quick_bt.dim, dim);
+        let ltex = upload(compositor, &mut quick_bt.lit, lit);
+        app.set_quick_bt_faces((dtex, dw, dh), (ltex, lw, lh));
+        quick_bt.shown = bt_label;
+    }
+
+    if !in_list {
+        return;
+    }
+    let pairs = app.bt_pairs();
+    let keys: Vec<String> = pairs.iter().map(|(k, _)| (*k).to_string()).collect();
+    let vals: Vec<String> = pairs.iter().map(|(_, v)| (*v).to_string()).collect();
+    if keys == state.shown && vals == val_state.shown && app.has_bt_faces() {
+        return;
+    }
+    state
+        .texes
+        .resize(state.texes.len().max(keys.len()), [None; 2]);
+    val_state
+        .texes
+        .resize(val_state.texes.len().max(vals.len()), [None; 2]);
+    let faces = keys
+        .iter()
+        .zip(&mut state.texes)
+        .map(|(name, texes)| {
+            [false, true].map(|lit| {
+                let f = slot_ui::list_line_face(name, lit, 450.0);
+                let (w, h) = (f.w, f.h);
+                (upload(compositor, &mut texes[lit as usize], f), w, h)
+            })
+        })
+        .collect();
+    let val_faces = vals
+        .iter()
+        .zip(&mut val_state.texes)
+        .map(|(name, texes)| {
+            if name.is_empty() {
+                return None;
+            }
+            Some([false, true].map(|lit| {
+                let f = slot_ui::list_line_face(name, lit, 165.0);
+                let (w, h) = (f.w, f.h);
+                (upload(compositor, &mut texes[lit as usize], f), w, h)
+            }))
+        })
+        .collect();
+    state.shown = keys;
+    val_state.shown = vals;
+    app.set_bt_faces(faces, val_faces);
 }
 
 impl Frontend {

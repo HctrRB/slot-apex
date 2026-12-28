@@ -143,6 +143,9 @@ pub enum QuickRow {
     Wifi,
     WifiPower,
     Networks,
+    Bluetooth,
+    PlayBluetooth,
+    BluetoothList,
     CheckUpdates,
     Server,
     Romm,
@@ -169,7 +172,7 @@ pub enum QuickRow {
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 155 + cfg!(feature = "nds") as usize] = [
+    pub const ALL: [QuickRow; 158 + cfg!(feature = "nds") as usize] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -304,6 +307,9 @@ impl QuickRow {
         QuickRow::Wifi,
         QuickRow::WifiPower,
         QuickRow::Networks,
+        QuickRow::Bluetooth,
+        QuickRow::PlayBluetooth,
+        QuickRow::BluetoothList,
         QuickRow::CheckUpdates,
         QuickRow::Server,
         QuickRow::Romm,
@@ -349,9 +355,10 @@ impl QuickRow {
         QuickRow::KidShelf,
     ];
 
-    pub const SYSTEM: [QuickRow; 8] = [
+    pub const SYSTEM: [QuickRow; 9] = [
         QuickRow::Apex,
         QuickRow::Wifi,
+        QuickRow::Bluetooth,
         QuickRow::DateTime,
         QuickRow::Nickname,
         QuickRow::LidOff,
@@ -359,6 +366,8 @@ impl QuickRow {
         QuickRow::CheckUpdates,
         QuickRow::About,
     ];
+
+    pub const BLUETOOTH_LIST: [QuickRow; 1] = [QuickRow::BluetoothList];
 
     pub const WIFI: [QuickRow; 2] = [QuickRow::WifiPower, QuickRow::Networks];
 
@@ -533,11 +542,12 @@ impl QuickRow {
         QuickRow::ApexLanguage,
     ];
 
-    pub const SETTINGS: [QuickRow; 4] = [
+    pub const SETTINGS: [QuickRow; 5] = [
         QuickRow::PlayScreen,
         QuickRow::PlayGameplay,
         QuickRow::PlayControls,
         QuickRow::PlayApex,
+        QuickRow::PlayBluetooth,
     ];
 
     pub const PLAY_SCREEN: [QuickRow; 14] = [
@@ -618,12 +628,14 @@ impl QuickRow {
             | QuickRow::KidShelf => &QuickRow::GENERAL,
             QuickRow::Apex
             | QuickRow::Wifi
+            | QuickRow::Bluetooth
             | QuickRow::DateTime
             | QuickRow::LidOff
             | QuickRow::BatteryDisplay
             | QuickRow::CheckUpdates
             | QuickRow::About
             | QuickRow::Nickname => &QuickRow::SYSTEM,
+            QuickRow::BluetoothList => &QuickRow::BLUETOOTH_LIST,
             QuickRow::WifiPower | QuickRow::Networks => &QuickRow::WIFI,
             QuickRow::FetchArt | QuickRow::Romm | QuickRow::Server => &QuickRow::NETWORK,
             #[cfg(feature = "nds")]
@@ -662,7 +674,8 @@ impl QuickRow {
             QuickRow::PlayScreen
             | QuickRow::PlayGameplay
             | QuickRow::PlayControls
-            | QuickRow::PlayApex => &QuickRow::SETTINGS,
+            | QuickRow::PlayApex
+            | QuickRow::PlayBluetooth => &QuickRow::SETTINGS,
             r if r.game_button().is_some() => &QuickRow::CONTROLS,
             r if r.shortcut().is_some() => &QuickRow::SHORTCUTS,
             QuickRow::CollPrev | QuickRow::CollNext => &QuickRow::COLLECTION_KEYS,
@@ -695,6 +708,8 @@ impl QuickRow {
             QuickRow::ScMenu => Some(QuickRow::Shortcuts),
             QuickRow::Theme => Some(QuickRow::General),
             QuickRow::Apex => Some(QuickRow::System),
+            QuickRow::Bluetooth => Some(QuickRow::System),
+            QuickRow::BluetoothList => Some(QuickRow::Bluetooth),
             QuickRow::WifiPower => Some(QuickRow::Wifi),
             QuickRow::Server => Some(QuickRow::Network),
             QuickRow::RommProtocol => Some(QuickRow::Romm),
@@ -714,6 +729,7 @@ impl QuickRow {
             Some(QuickRow::Game) => Some(QuickRow::PlayGameplay),
             Some(QuickRow::ControlsInGame) => Some(QuickRow::PlayControls),
             Some(QuickRow::Apex) => Some(QuickRow::PlayApex),
+            Some(QuickRow::Bluetooth) => Some(QuickRow::PlayBluetooth),
             parent => parent,
         }
     }
@@ -745,6 +761,7 @@ impl QuickRow {
             QuickRow::Network => Some(QuickRow::NETWORK[0]),
             QuickRow::Romm => Some(QuickRow::ROMM[0]),
             QuickRow::Wifi => Some(QuickRow::WIFI[0]),
+            QuickRow::Bluetooth | QuickRow::PlayBluetooth => Some(QuickRow::BLUETOOTH_LIST[0]),
             QuickRow::Controls => Some(QuickRow::CONTROL_PAGES[0]),
             QuickRow::ControlsShelf => Some(QuickRow::SHELF_KEYS[0]),
             QuickRow::ControlsCollections => Some(QuickRow::COLLECTION_KEYS[0]),
@@ -825,6 +842,7 @@ impl QuickRow {
             QuickRow::FetchBoxArt => "Fetch Box Art",
             QuickRow::Network => "Tools",
             QuickRow::Wifi | QuickRow::WifiPower => "Wi-Fi",
+            QuickRow::Bluetooth | QuickRow::PlayBluetooth | QuickRow::BluetoothList => "Bluetooth",
             QuickRow::Networks => "Network",
             QuickRow::CheckUpdates => "Check for Updates",
             QuickRow::Server => "Gamebit",
@@ -966,6 +984,8 @@ impl QuickRow {
                 | QuickRow::ScreenGeneral
                 | QuickRow::Network
                 | QuickRow::Wifi
+                | QuickRow::Bluetooth
+                | QuickRow::PlayBluetooth
                 | QuickRow::Networks
                 | QuickRow::CheckUpdates
                 | QuickRow::Server
@@ -1866,6 +1886,7 @@ pub struct QuickMenu<'a> {
     pub clock: Option<[(TexId, u32, u32); 2]>,
     pub wallpaper: Option<[(TexId, u32, u32); 2]>,
     pub networks: Option<[(TexId, u32, u32); 2]>,
+    pub bluetooth: Option<[(TexId, u32, u32); 2]>,
     pub romm: [Option<[(TexId, u32, u32); 2]>; 4],
     pub kid_shelf: Option<[(TexId, u32, u32); 2]>,
     pub nickname: Option<[(TexId, u32, u32); 2]>,
@@ -1938,6 +1959,9 @@ impl QuickMenu<'_> {
                 QuickRow::DateTime => self.clock.map(|c| c[lit as usize]),
                 QuickRow::Wallpaper => self.wallpaper.map(|c| c[lit as usize]),
                 QuickRow::Wifi | QuickRow::Networks => self.networks.map(|c| c[lit as usize]),
+                QuickRow::Bluetooth | QuickRow::PlayBluetooth => {
+                    self.bluetooth.map(|c| c[lit as usize])
+                }
                 QuickRow::Romm => self.romm[0].map(|c| c[lit as usize]),
                 QuickRow::RommServer | QuickRow::RommPairedServer => {
                     self.romm[1].map(|c| c[lit as usize])

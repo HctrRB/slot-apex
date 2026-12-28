@@ -178,6 +178,10 @@ pub fn run() {
                     eprintln!("slot: quiet (keep_wifi={keep_wifi}): {report:?}");
                 });
         }
+        // Only power on BlueZ/BlueALSA at boot when the user left Bluetooth enabled.
+        if apex.bluetooth_enabled {
+            slot::bt::service(&root).power_on();
+        }
         // Probe & arm real hardware suspend-to-RAM wake sources (`os_sleep=0`, `sunxi-rtc`)
         // and keep the handle alive for lid-close Doze.
         if apex.hardware_sleep {

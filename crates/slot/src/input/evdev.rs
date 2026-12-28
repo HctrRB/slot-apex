@@ -19,16 +19,78 @@ pub const ABS_RSX: u16 = 0x04;
 pub const ABS_RSY: u16 = 0x05;
 pub const ABS_X: u16 = 0x00;
 pub const ABS_Y: u16 = 0x01;
+pub const ABS_Z: u16 = 0x02;
+pub const ABS_RZ: u16 = 0x05;
+pub const ABS_GAS: u16 = 0x09;
+pub const ABS_BRAKE: u16 = 0x0a;
 
 pub const STICK_DEADZONE: i32 = 2048;
 pub const STICK_RELEASE_DEADZONE: i32 = 1536;
 pub const DSOS_STICK_DEADZONE: i32 = 900;
+
+/// Calibration metadata read from `EVIOCGABS(axis)` for external Bluetooth/USB gamepads.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct AxisCal {
+    pub center: i32,
+    pub deadzone: i32,
+    pub min: i32,
+    pub max: i32,
+}
+
+impl AxisCal {
+    pub fn from_abs_range(min: i32, max: i32, flat: i32) -> Self {
+        let span = max.saturating_sub(min);
+        let center = min + span / 2;
+        let default_dz = (span / 5).max(16);
+        let deadzone = flat.max(default_dz);
+        Self {
+            center,
+            deadzone,
+            min,
+            max,
+        }
+    }
+
+    pub fn tilt(&self, value: i32) -> i32 {
+        let delta = value.saturating_sub(self.center);
+        if delta > self.deadzone {
+            1
+        } else if delta < -self.deadzone {
+            -1
+        } else {
+            0
+        }
+    }
+
+    pub fn trigger_pressed(&self, value: i32) -> bool {
+        let span = self.max.saturating_sub(self.min);
+        if span <= 0 {
+            return value > 0;
+        }
+        value > self.min + span / 2
+    }
+}
+
+#[cfg(unix)]
+pub fn read_abs_cal(file: &std::fs::File, axis: u16) -> Option<AxisCal> {
+    use std::os::unix::io::AsRawFd;
+    let mut absinfo = [0i32; 6];
+    let len = std::mem::size_of_val(&absinfo) as u64;
+    let request = (2u64 << 30) | (len << 16) | ((b'E' as u64) << 8) | (0x40 + u64::from(axis));
+    let rc = unsafe { libc::ioctl(file.as_raw_fd(), request as _, absinfo.as_mut_ptr()) };
+    if rc < 0 {
+        return None;
+    }
+    let [_val, min, max, _fuzz, flat, _res] = absinfo;
+    (max > min).then(|| AxisCal::from_abs_range(min, max, flat))
+}
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Keymap {
     #[default]
     BaseOs,
     DsOs,
+    ExternalGamepad,
 }
 
 impl Keymap {
@@ -51,6 +113,7 @@ impl Keymap {
         match self {
             Keymap::BaseOs => code_to_btn(code),
             Keymap::DsOs => dsos_code_to_btn(code),
+            Keymap::ExternalGamepad => external_code_to_btn(code),
         }
     }
 
@@ -123,12 +186,13 @@ impl Keymap {
         let wanted: &[u16] = match self {
             Keymap::BaseOs => &WANTED,
             Keymap::DsOs => &DSOS_WANTED,
+            Keymap::ExternalGamepad => &EXTERNAL_WANTED,
         };
         lid || wanted.iter().any(|bit| has_bit(&keys, *bit))
     }
 
     pub fn has_stick(self, target: &str) -> bool {
-        self == Keymap::DsOs || has_left_stick(target)
+        self == Keymap::DsOs || self == Keymap::ExternalGamepad || has_left_stick(target)
     }
 
     pub fn has_right_stick(self, target: &str) -> bool {
@@ -138,28 +202,28 @@ impl Keymap {
     pub fn stick_axes(self) -> [u16; 2] {
         match self {
             Keymap::BaseOs => [ABS_LSX, ABS_LSY],
-            Keymap::DsOs => [ABS_X, ABS_Y],
+            Keymap::DsOs | Keymap::ExternalGamepad => [ABS_X, ABS_Y],
         }
     }
 
     pub fn right_stick_axes(self) -> Option<[u16; 2]> {
         match self {
             Keymap::BaseOs => Some([ABS_RSX, ABS_RSY]),
-            Keymap::DsOs => None,
+            Keymap::DsOs | Keymap::ExternalGamepad => None,
         }
     }
 
     fn stick_deadzone(self) -> i32 {
         match self {
             Keymap::BaseOs => STICK_DEADZONE,
-            Keymap::DsOs => DSOS_STICK_DEADZONE,
+            Keymap::DsOs | Keymap::ExternalGamepad => DSOS_STICK_DEADZONE,
         }
     }
 
     fn stick_release_deadzone(self) -> i32 {
         match self {
             Keymap::BaseOs => STICK_RELEASE_DEADZONE,
-            Keymap::DsOs => DSOS_STICK_DEADZONE,
+            Keymap::DsOs | Keymap::ExternalGamepad => DSOS_STICK_DEADZONE,
         }
     }
 }
@@ -195,14 +259,28 @@ pub struct Hat {
     rstick_dirty: bool,
     rstick_dir: Option<Btn>,
     right_stick: bool,
+    abs_cal: Option<[AxisCal; 2]>,
+    trig_cal: [Option<AxisCal>; 2],
+    trig_held: [bool; 2],
 }
 
 impl Hat {
     pub fn new(keymap: Keymap) -> Hat {
         Hat {
             keymap,
+            steers: keymap == Keymap::ExternalGamepad,
             ..Hat::default()
         }
+    }
+
+    pub fn set_abs_cal(&mut self, x: Option<AxisCal>, y: Option<AxisCal>) {
+        if let (Some(cx), Some(cy)) = (x, y) {
+            self.abs_cal = Some([cx, cy]);
+        }
+    }
+
+    pub fn set_trigger_cal(&mut self, left: Option<AxisCal>, right: Option<AxisCal>) {
+        self.trig_cal = [left, right];
     }
 
     pub fn takes(&self, ev: Ev) -> bool {
@@ -237,6 +315,31 @@ impl Hat {
             return self.sync_right_stick();
         }
         if ev.kind == EV_ABS {
+            if self.keymap == Keymap::ExternalGamepad {
+                let trig = match ev.code {
+                    ABS_Z | ABS_BRAKE => Some((0usize, Btn::L2)),
+                    ABS_RZ | ABS_GAS => Some((1usize, Btn::R2)),
+                    _ => None,
+                };
+                if let Some((idx, btn)) = trig {
+                    let cal = self.trig_cal[idx].unwrap_or(AxisCal {
+                        center: 127,
+                        deadzone: 64,
+                        min: 0,
+                        max: 255,
+                    });
+                    let down = cal.trigger_pressed(ev.value);
+                    if down != self.trig_held[idx] {
+                        self.trig_held[idx] = down;
+                        return vec![if down {
+                            RawEvent::Down(btn)
+                        } else {
+                            RawEvent::Up(btn)
+                        }];
+                    }
+                    return Vec::new();
+                }
+            }
             if let Some([rsx, rsy]) = self.keymap.right_stick_axes() {
                 if ev.code == rsx || ev.code == rsy {
                     return self.feed_right_stick(ev.code == rsy, ev.value);
@@ -244,12 +347,21 @@ impl Hat {
             }
         }
         let deadzone = self.keymap.stick_deadzone();
-        let tilt = |v: i32| match v {
-            v if v > deadzone => 1,
-            v if v < -deadzone => -1,
-            _ => 0,
+        let tilt_axis = |axis: usize, v: i32| match self.abs_cal {
+            Some(cals) => cals[axis].tilt(v),
+            None => match v {
+                v if v > deadzone => 1,
+                v if v < -deadzone => -1,
+                _ => 0,
+            },
         };
-        let steer = |v: i32| if self.steers { tilt(v) } else { 0 };
+        let steer = |axis: usize, v: i32| {
+            if self.steers || self.keymap == Keymap::ExternalGamepad {
+                tilt_axis(axis, v)
+            } else {
+                0
+            }
+        };
         let [stick_x, stick_y] = self.keymap.stick_axes();
         let (axis, from_stick, value) = match ev.kind {
             EV_KEY => {
@@ -265,8 +377,8 @@ impl Hat {
             EV_ABS => match ev.code {
                 ABS_HAT0X => (0, false, ev.value.signum()),
                 ABS_HAT0Y => (1, false, ev.value.signum()),
-                c if c == stick_x => (0, true, steer(ev.value)),
-                c if c == stick_y => (1, true, steer(ev.value)),
+                c if c == stick_x => (0, true, steer(0, ev.value)),
+                c if c == stick_y => (1, true, steer(1, ev.value)),
                 _ => return Vec::new(),
             },
             _ => return Vec::new(),
@@ -459,6 +571,45 @@ const WANTED: [u16; 17] = [
     0x162, 115, 114, 116,
 ];
 
+pub fn external_code_to_btn(code: u16) -> Option<Btn> {
+    Some(match code {
+        0x131 => Btn::A,      // BTN_EAST (Switch/Nintendo A position)
+        0x130 => Btn::B,      // BTN_SOUTH
+        0x133 => Btn::X,      // BTN_NORTH
+        0x134 => Btn::Y,      // BTN_WEST
+        0x136 => Btn::L1,     // BTN_TL
+        0x137 => Btn::R1,     // BTN_TR
+        0x138 => Btn::L2,     // BTN_TL2
+        0x139 => Btn::R2,     // BTN_TR2
+        0x13a => Btn::Select, // BTN_SELECT
+        0x13b => Btn::Start,  // BTN_START
+        0x13c => Btn::Menu,   // BTN_MODE (Guide/Home)
+        0x13d => Btn::L3,     // BTN_THUMBL
+        0x13e => Btn::R3,     // BTN_THUMBR
+        0x220 => Btn::Up,
+        0x221 => Btn::Down,
+        0x222 => Btn::Left,
+        0x223 => Btn::Right,
+        _ => return None,
+    })
+}
+
+const EXTERNAL_WANTED: [u16; 17] = [
+    0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x138, 0x139, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e,
+    0x220, 0x221, 0x222, 0x223,
+];
+
+/// Returns true when `node` exposes standard Linux gamepad `BTN_SOUTH` (`0x130`)
+/// (used by hotplug to detect newly connected Bluetooth or USB-C OTG controllers).
+pub fn is_external_gamepad(sys: &Path, node: &Path) -> bool {
+    let Some(name) = node.file_name() else {
+        return false;
+    };
+    let device = sys.join(name).join("device");
+    let keys = std::fs::read_to_string(device.join("capabilities/key")).unwrap_or_default();
+    has_bit(&keys, 0x130)
+}
+
 pub use slot_power::has_bit;
 
 pub fn device_name(sys: &Path, node: &Path) -> String {
@@ -466,4 +617,83 @@ pub fn device_name(sys: &Path, node: &Path) -> String {
         .and_then(|n| std::fs::read_to_string(sys.join(n).join("device/name")).ok())
         .map(|n| n.trim().to_string())
         .unwrap_or_else(|| node.display().to_string())
+}
+
+#[cfg(test)]
+mod external_gamepad_tests {
+    use super::*;
+
+    #[test]
+    fn maps_standard_bluetooth_gamepad_buttons_and_calibrated_axes() {
+        let km = Keymap::ExternalGamepad;
+        assert_eq!(km.btn(0x131), Some(Btn::A));
+        assert_eq!(km.btn(0x130), Some(Btn::B));
+        assert_eq!(km.btn(0x13c), Some(Btn::Menu));
+        assert_eq!(km.btn(0x220), Some(Btn::Up));
+
+        let mut hat = Hat::new(km);
+        // 0..255 DualSense/8BitDo style stick
+        let c = AxisCal::from_abs_range(0, 255, 10);
+        hat.set_abs_cal(Some(c), Some(c));
+        assert_eq!(
+            hat.feed(Ev {
+                kind: EV_ABS,
+                code: ABS_X,
+                value: 127
+            }),
+            vec![]
+        );
+        assert_eq!(
+            hat.feed(Ev {
+                kind: EV_ABS,
+                code: ABS_X,
+                value: 250
+            }),
+            vec![RawEvent::Down(Btn::Right)]
+        );
+        assert_eq!(
+            hat.feed(Ev {
+                kind: EV_ABS,
+                code: ABS_X,
+                value: 128
+            }),
+            vec![RawEvent::Up(Btn::Right)]
+        );
+
+        // -32768..32767 Xbox style calibration
+        let xb = AxisCal::from_abs_range(-32768, 32767, 2000);
+        hat.set_abs_cal(Some(xb), Some(xb));
+        assert_eq!(xb.tilt(0), 0);
+        assert_eq!(xb.tilt(-30000), -1);
+
+        // Analog triggers ABS_Z / ABS_RZ -> L2 / R2 edges
+        hat.set_trigger_cal(
+            Some(AxisCal::from_abs_range(0, 1023, 0)),
+            Some(AxisCal::from_abs_range(0, 255, 0)),
+        );
+        assert_eq!(
+            hat.feed(Ev {
+                kind: EV_ABS,
+                code: ABS_Z,
+                value: 800
+            }),
+            vec![RawEvent::Down(Btn::L2)]
+        );
+        assert_eq!(
+            hat.feed(Ev {
+                kind: EV_ABS,
+                code: ABS_Z,
+                value: 100
+            }),
+            vec![RawEvent::Up(Btn::L2)]
+        );
+        assert_eq!(
+            hat.feed(Ev {
+                kind: EV_ABS,
+                code: ABS_RZ,
+                value: 220
+            }),
+            vec![RawEvent::Down(Btn::R2)]
+        );
+    }
 }

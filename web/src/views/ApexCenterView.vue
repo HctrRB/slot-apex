@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
+  bluetoothAction,
   downloadBackupZip,
   getApexState,
   getBgmTracks,
   getBiosList,
+  getBluetoothStatus,
   getCheats,
   getPatches,
   getPlaytime,
@@ -24,6 +26,7 @@ import {
   uploadShader,
   type ApexState,
   type BiosItem,
+  type BtStatus,
   type CheatsResponse,
   type PatchItem,
   type PlaytimeItem,
@@ -33,16 +36,20 @@ import {
 } from '@/api/apex'
 import {
   Award,
+  Bluetooth,
   CheckCircle2,
   Clock,
   Cpu,
   Download,
+  Gamepad2,
   HardDrive,
+  Headphones,
   LogOut,
   Music,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Wand2,
   XCircle,
 } from 'lucide-vue-next'
@@ -51,7 +58,16 @@ const { locale } = useI18n()
 const es = computed(() => locale.value === 'es' || state.value?.language === 'es')
 const t = (en: string, sp: string) => (es.value ? sp : en)
 
-const tab = ref<'settings' | 'ra' | 'cheats' | 'saves' | 'media' | 'bios' | 'playtime'>('settings')
+const tab = ref<'settings' | 'bluetooth' | 'ra' | 'cheats' | 'saves' | 'media' | 'bios' | 'playtime'>('settings')
+const bt = ref<BtStatus>({
+  powered: false,
+  busy: null,
+  error: null,
+  activeAudioMac: null,
+  activeAudioName: null,
+  devices: [],
+})
+let btTimer: ReturnType<typeof setInterval> | null = null
 const state = ref<ApexState | null>(null)
 const cheats = ref<CheatsResponse>({ hasPack: false, files: [] })
 const ra = ref<RaStatus>({
@@ -127,6 +143,7 @@ const raSyncClass = computed(() => {
 
 const tabs = computed(() => [
   { id: 'settings', label: t('System & Audio', 'Sistema y Audio'), icon: Cpu },
+  { id: 'bluetooth', label: 'Bluetooth', icon: Bluetooth },
   { id: 'ra', label: 'RetroAchievements', icon: Award },
   { id: 'cheats', label: t('Cheats', 'Trucos'), icon: Sparkles },
   { id: 'saves', label: t('Saves & Patches', 'Guardados y Parches'), icon: HardDrive },
@@ -134,6 +151,54 @@ const tabs = computed(() => [
   { id: 'bios', label: 'BIOS', icon: ShieldCheck },
   { id: 'playtime', label: t('Playtime', 'Tiempo'), icon: Clock },
 ])
+
+function syncBtPolling() {
+  if (btTimer) {
+    clearInterval(btTimer)
+    btTimer = null
+  }
+  if (tab.value === 'bluetooth' && bt.value.busy) {
+    btTimer = setInterval(async () => {
+      try {
+        bt.value = await getBluetoothStatus()
+        if (!bt.value.busy && btTimer) {
+          clearInterval(btTimer)
+          btTimer = null
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 1500)
+  }
+}
+
+async function refreshBt() {
+  try {
+    bt.value = await getBluetoothStatus()
+    syncBtPolling()
+  } catch (e) {
+    fail(e)
+  }
+}
+
+async function runBt(
+  action: 'on' | 'off' | 'scan' | 'refresh' | 'pair' | 'connect' | 'disconnect' | 'forget',
+  mac?: string,
+) {
+  try {
+    bt.value = await bluetoothAction(action, mac)
+    syncBtPolling()
+  } catch (e) {
+    fail(e)
+  }
+}
+
+onUnmounted(() => {
+  if (btTimer) {
+    clearInterval(btTimer)
+    btTimer = null
+  }
+})
 
 async function loadAll() {
   try {
@@ -161,6 +226,7 @@ async function loadAll() {
     telemetry.value = tel
     backups.value = bk
     patches.value = pat
+    getBluetoothStatus().then((res) => { bt.value = res }).catch(() => {})
   } catch (e) {
     fail(e)
   }
@@ -394,7 +460,7 @@ onMounted(loadAll)
         type="button"
         class="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium cursor-pointer transition-colors"
         :class="tab === item.id ? 'bg-border text-foreground' : 'text-muted-foreground hover:text-foreground'"
-        @click="tab = item.id as typeof tab"
+        @click="tab = item.id as typeof tab; if (item.id === 'bluetooth') refreshBt()"
       >
         <component :is="item.icon" class="h-4 w-4" /> {{ item.label }}
       </button>
@@ -896,6 +962,125 @@ onMounted(loadAll)
             {{ tItem.name }} ({{ Math.round(tItem.size / 1024) }} KB)
           </li>
         </ul>
+      </div>
+    </div>
+
+    <!-- Bluetooth -->
+    <div v-if="tab === 'bluetooth'" class="space-y-4">
+      <div class="rounded-xl border border-border bg-card p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="font-semibold flex items-center gap-2">
+              <Bluetooth class="h-4 w-4" />
+              {{ t('Bluetooth Audio & Controllers', 'Audio y Mandos Bluetooth') }}
+            </h2>
+            <p class="text-xs text-muted-foreground mt-0.5">
+              {{
+                bt.activeAudioName
+                  ? t(`Active audio: ${bt.activeAudioName}`, `Audio activo: ${bt.activeAudioName}`)
+                  : t('Pair A2DP headphones or Bluetooth gamepads. Radio stays off when disabled.', 'Empareja auriculares A2DP o mandos Bluetooth. La radio permanece apagada si lo desactivas.')
+              }}
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <span
+              class="rounded-full px-2.5 py-0.5 text-xs font-medium"
+              :class="bt.busy ? 'bg-sky-500/15 text-sky-500' : bt.powered ? 'bg-emerald-500/15 text-emerald-500' : 'bg-muted text-muted-foreground'"
+            >
+              {{
+                bt.busy
+                  ? bt.busy
+                  : bt.powered
+                    ? t('On', 'Encendido')
+                    : t('Off', 'Apagado')
+              }}
+            </span>
+            <button
+              class="rounded-lg px-3 py-1.5 text-sm font-medium border border-border hover:bg-muted transition"
+              @click="runBt(bt.powered ? 'off' : 'on')"
+            >
+              {{ bt.powered ? t('Turn Off', 'Apagar') : t('Turn On', 'Encender') }}
+            </button>
+            <button
+              class="rounded-lg px-3 py-1.5 text-sm font-medium border border-border hover:bg-muted transition inline-flex items-center gap-1.5 disabled:opacity-50"
+              :disabled="Boolean(bt.busy)"
+              @click="runBt('scan')"
+            >
+              <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': bt.busy === 'scanning' }" />
+              {{ t('Scan', 'Buscar') }}
+            </button>
+          </div>
+        </div>
+        <div v-if="bt.error" class="rounded-lg bg-red-500/10 text-red-500 px-3 py-2 text-xs">
+          {{ bt.error }}
+        </div>
+        <div class="divide-y divide-border/50">
+          <div v-if="bt.devices.length === 0" class="py-4 text-sm text-muted-foreground">
+            {{
+              bt.powered
+                ? t('No devices found yet. Put your headphones or controller in pairing mode and press Scan.', 'No se han encontrado dispositivos aún. Pon tus auriculares o mando en modo emparejamiento y pulsa Buscar.')
+                : t('Turn on Bluetooth to scan and connect devices.', 'Enciende Bluetooth para buscar y conectar dispositivos.')
+            }}
+          </div>
+          <div
+            v-for="d in bt.devices"
+            :key="d.mac"
+            class="py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
+          >
+            <div class="flex items-center gap-3">
+              <Headphones v-if="d.kind === 'audio'" class="h-4 w-4 text-muted-foreground" />
+              <Gamepad2 v-else-if="d.kind === 'controller'" class="h-4 w-4 text-muted-foreground" />
+              <Bluetooth v-else class="h-4 w-4 text-muted-foreground" />
+              <div>
+                <div class="font-medium">{{ d.name }}</div>
+                <div class="text-xs text-muted-foreground font-mono">{{ d.mac }}</div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <span
+                v-if="d.connected"
+                class="rounded-full bg-emerald-500/15 text-emerald-500 px-2 py-0.5 text-xs font-medium"
+              >
+                {{ t('Connected', 'Conectado') }}
+              </span>
+              <span
+                v-else-if="d.paired"
+                class="rounded-full bg-muted text-muted-foreground px-2 py-0.5 text-xs font-medium"
+              >
+                {{ t('Paired', 'Guardado') }}
+              </span>
+              <button
+                v-if="d.connected"
+                class="rounded-lg px-2.5 py-1 text-xs border border-border hover:bg-muted transition"
+                @click="runBt('disconnect', d.mac)"
+              >
+                {{ t('Disconnect', 'Desconectar') }}
+              </button>
+              <button
+                v-else-if="d.paired"
+                class="rounded-lg px-2.5 py-1 text-xs border border-border hover:bg-muted transition"
+                @click="runBt('connect', d.mac)"
+              >
+                {{ t('Connect', 'Conectar') }}
+              </button>
+              <button
+                v-else
+                class="rounded-lg px-2.5 py-1 text-xs border border-border hover:bg-muted transition"
+                @click="runBt('pair', d.mac)"
+              >
+                {{ t('Pair', 'Emparejar') }}
+              </button>
+              <button
+                v-if="d.paired || d.connected"
+                class="rounded-lg p-1.5 text-muted-foreground hover:text-red-500 hover:bg-red-500/10 transition"
+                :title="t('Forget', 'Olvidar')"
+                @click="runBt('forget', d.mac)"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
 

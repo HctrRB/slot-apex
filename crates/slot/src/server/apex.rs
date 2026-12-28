@@ -722,6 +722,81 @@ pub fn patches(root: &Path, req: Request) -> Reply {
     }
 }
 
+fn bt_snapshot_json(snap: &crate::bt::BtSnapshot) -> serde_json::Value {
+    let devices: Vec<serde_json::Value> = snap
+        .devices
+        .iter()
+        .map(|d| {
+            json!({
+                "mac": d.mac,
+                "paired": d.paired,
+                "connected": d.connected,
+                "icon": d.icon,
+                "kind": d.kind(),
+                "name": d.name,
+            })
+        })
+        .collect();
+    json!({
+        "powered": snap.powered,
+        "busy": snap.busy,
+        "error": snap.error,
+        "activeAudioMac": snap.active_audio_mac,
+        "activeAudioName": snap.active_audio_name,
+        "devices": devices,
+    })
+}
+
+pub fn bluetooth(root: &Path, req: Request) -> Reply {
+    let svc = crate::bt::service(root);
+    match req.method.as_str() {
+        "GET" => Reply::json(bt_snapshot_json(&svc.snapshot())),
+        "POST" | "PUT" => {
+            let bytes = match read_body_bytes(req, 16 * 1024) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                return Reply::error(400, "invalid json");
+            };
+            let action = v["action"].as_str().unwrap_or("");
+            let mac = v["mac"].as_str().unwrap_or("").trim().to_ascii_uppercase();
+            match action {
+                "on" => svc.power_on(),
+                "off" => svc.power_off(),
+                "refresh" => svc.refresh(),
+                "scan" => {
+                    let secs = v["secs"].as_u64().unwrap_or(8).clamp(3, 30) as u8;
+                    svc.scan(secs);
+                }
+                "pair" => {
+                    if let Err(e) = svc.pair(&mac) {
+                        return Reply::error(400, &e);
+                    }
+                }
+                "connect" => {
+                    if let Err(e) = svc.connect(&mac) {
+                        return Reply::error(400, &e);
+                    }
+                }
+                "disconnect" => {
+                    if let Err(e) = svc.disconnect(&mac) {
+                        return Reply::error(400, &e);
+                    }
+                }
+                "forget" => {
+                    if let Err(e) = svc.forget(&mac) {
+                        return Reply::error(400, &e);
+                    }
+                }
+                _ => return Reply::error(400, "unknown bluetooth action"),
+            }
+            Reply::json(bt_snapshot_json(&svc.snapshot()))
+        }
+        _ => Reply::error(405, "method not allowed"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Body;
@@ -766,5 +841,32 @@ mod tests {
 
         let z = backup_zip(dir.path(), req("GET", &["api", "backup.zip"], Vec::new()));
         assert_eq!(status_of(z), 200);
+    }
+
+    #[test]
+    fn bluetooth_api_returns_status_and_rejects_bad_mac() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = bluetooth(dir.path(), req("GET", &["api", "bluetooth"], Vec::new()));
+        assert_eq!(status_of(g), 200);
+
+        let bad = bluetooth(
+            dir.path(),
+            req(
+                "POST",
+                &["api", "bluetooth"],
+                br#"{"action":"pair","mac":"bad;id"}"#.to_vec(),
+            ),
+        );
+        assert_eq!(status_of(bad), 400);
+
+        let unk = bluetooth(
+            dir.path(),
+            req(
+                "POST",
+                &["api", "bluetooth"],
+                br#"{"action":"nope"}"#.to_vec(),
+            ),
+        );
+        assert_eq!(status_of(unk), 400);
     }
 }

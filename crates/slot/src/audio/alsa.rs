@@ -11,7 +11,7 @@ use super::pacer::Pacer;
 use super::ring::Ring;
 use super::silence::Silence;
 use super::sink::{AudioError, AudioSink};
-use super::usb::{devices, present_usb_card};
+use super::usb::{devices_with_bt, present_usb_card};
 
 const SND_PCM_STREAM_PLAYBACK: c_int = 0;
 const SND_PCM_FORMAT_S16_LE: c_int = 2;
@@ -83,9 +83,14 @@ impl Alsa {
         }
     }
 
-    fn open_pcm(&self, rate: u32, usb: Option<u32>) -> Result<*mut c_void, AudioError> {
+    fn open_pcm(
+        &self,
+        rate: u32,
+        bt_mac: Option<&str>,
+        usb: Option<u32>,
+    ) -> Result<(*mut c_void, bool), AudioError> {
         let mut last = AudioError::NoDevice;
-        for name in devices(usb, &DEVICES) {
+        for name in devices_with_bt(bt_mac, usb, &DEVICES) {
             let Ok(cname) = CString::new(name.as_str()) else {
                 continue;
             };
@@ -111,8 +116,9 @@ impl Alsa {
                 last = AudioError::Config(format!("{name}: {}", self.message(err)));
                 continue;
             }
+            let is_bt = name.contains("bluealsa");
             eprintln!("slot: audio {name} at {rate} Hz");
-            return Ok(pcm);
+            return Ok((pcm, is_bt));
         }
         Err(last)
     }
@@ -211,6 +217,11 @@ struct Playback {
     failing: bool,
     follow_jack: bool,
     usb: Option<u32>,
+    bt_gen: u64,
+    bt_mac: Option<String>,
+    using_bt: bool,
+    bt_retry_at: Option<Instant>,
+    bt_retries: u8,
 }
 
 fn play(ring: &Arc<Ring>, sample_rate: u32) -> Result<Playback, AudioError> {
@@ -223,6 +234,11 @@ fn play(ring: &Arc<Ring>, sample_rate: u32) -> Result<Playback, AudioError> {
         failing: false,
         follow_jack: follows_jack(std::env::var("IS_DSOS").ok().as_deref()),
         usb: present_usb_card(),
+        bt_gen: crate::bt::audio_route_gen(),
+        bt_mac: crate::bt::active_audio_mac(),
+        using_bt: false,
+        bt_retry_at: None,
+        bt_retries: 0,
     })
 }
 
@@ -237,8 +253,30 @@ impl Playback {
         while !stop.load(Ordering::Relaxed) {
             ring.fill(&mut buf);
             let hold = silence.hear(&buf, span) || ring.awake();
+            let bt_gen = crate::bt::audio_route_gen();
+            if bt_gen != self.bt_gen {
+                self.bt_gen = bt_gen;
+                self.bt_mac = crate::bt::active_audio_mac();
+                self.bt_retry_at = None;
+                self.bt_retries = 0;
+                self.release();
+                self.using_bt = false;
+                self.failing = false;
+                match &self.bt_mac {
+                    Some(mac) => eprintln!("slot: audio routing to Bluetooth A2DP {mac}"),
+                    None => eprintln!("slot: audio returned from Bluetooth to local output"),
+                }
+            }
+            if self.bt_mac.is_some()
+                && !self.using_bt
+                && self.pcm.is_some()
+                && self.bt_retry_at.is_some_and(|t| Instant::now() >= t)
+            {
+                self.release();
+                self.bt_retry_at = None;
+            }
             let rerouted = self.follow_jack && route.changed();
-            if rerouted && self.pcm.is_some() {
+            if rerouted && self.pcm.is_some() && !self.using_bt {
                 self.release();
                 eprintln!("slot: audio released to follow the new audio route");
             }
@@ -251,34 +289,60 @@ impl Playback {
                         None => eprintln!("slot: audio moved off USB audio"),
                     }
                     self.usb = usb;
-                    self.release();
-                    self.failing = false;
+                    if !self.using_bt {
+                        self.release();
+                        self.failing = false;
+                    }
                 }
             }
             match (self.pcm, hold) {
                 (Some(_), false) if !jack.plugged() => {
                     self.release();
+                    self.using_bt = false;
                     eprintln!("slot: audio released after silence");
                 }
-                (None, true) => match self.alsa.open_pcm(self.rate, self.usb) {
-                    Ok(pcm) => {
-                        eprintln!("slot: audio reopened at {:.1} ms", crate::boot_time::ms());
-                        self.pcm = Some(pcm);
-                        self.failing = false;
-                    }
-                    Err(e) => {
-                        if !self.failing {
-                            eprintln!("slot: audio: {e}, retrying");
-                            self.failing = true;
+                (None, true) => {
+                    match self
+                        .alsa
+                        .open_pcm(self.rate, self.bt_mac.as_deref(), self.usb)
+                    {
+                        Ok((pcm, is_bt)) => {
+                            eprintln!("slot: audio reopened at {:.1} ms", crate::boot_time::ms());
+                            self.pcm = Some(pcm);
+                            self.using_bt = is_bt;
+                            self.failing = false;
+                            if is_bt {
+                                self.bt_retries = 0;
+                                self.bt_retry_at = None;
+                            } else if self.bt_mac.is_some() && self.bt_retries < 5 {
+                                self.bt_retries += 1;
+                                self.bt_retry_at =
+                                    Some(Instant::now() + Duration::from_millis(1500));
+                            }
+                        }
+                        Err(e) => {
+                            if !self.failing {
+                                eprintln!("slot: audio: {e}, retrying");
+                                self.failing = true;
+                            }
                         }
                     }
-                },
+                }
                 _ => {}
             }
             match self.pcm {
                 Some(pcm) => {
                     pace.reset();
                     if !self.write(pcm, &buf, ring) {
+                        if self.using_bt {
+                            eprintln!(
+                                "slot: audio: Bluetooth A2DP lost, falling back to local output"
+                            );
+                            self.using_bt = false;
+                            self.bt_retry_at = Some(Instant::now() + Duration::from_secs(3));
+                            self.release();
+                            continue;
+                        }
                         if self.usb.is_none() {
                             return;
                         }

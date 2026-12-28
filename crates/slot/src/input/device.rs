@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -7,7 +8,10 @@ use std::time::{Duration, Instant};
 
 use slot_input::{Btn, InputSource, Millis, RawEvent};
 
-use super::evdev::{decode, device_name, Ev, Hat, Keymap, EVENT_BYTES, EV_ABS, EV_KEY, EV_SYN};
+use super::evdev::{
+    decode, device_name, is_external_gamepad, Ev, Hat, Keymap, ABS_BRAKE, ABS_GAS, ABS_RZ, ABS_X,
+    ABS_Y, ABS_Z, EVENT_BYTES, EV_ABS, EV_KEY, EV_SYN,
+};
 use super::trace;
 
 const DEV: &str = "/dev/input";
@@ -105,6 +109,7 @@ impl DeviceInput {
         let wake = Arc::new(IdleWake::new());
         let stick = Arc::new(AtomicBool::new(false));
         let right_stick = Arc::new(AtomicBool::new(right_stick));
+        let opened: Arc<Mutex<HashSet<PathBuf>>> = Arc::new(Mutex::new(HashSet::new()));
         let mut held = Vec::new();
         for node in keymap.pick_devices(dev, sys) {
             for b in keymap.held_keys(&node) {
@@ -118,28 +123,56 @@ impl DeviceInput {
                 device_name(sys, &node)
             );
             quicken_poll(sys, &node);
+            opened
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(node.clone());
             let queue = pending.clone();
             let wake_node = wake.clone();
             let steers = stick.clone();
             let rstick = right_stick.clone();
+            let opened_node = opened.clone();
             let name = node.display().to_string();
             let trace = trace.clone();
+            let node_thread = node.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("slot-input-{name}"))
                 .spawn(move || {
                     read_node(
                         keymap,
-                        &node,
+                        &node_thread,
                         &queue,
                         &wake_node,
                         &steers,
                         &rstick,
+                        &opened_node,
                         trace.as_deref(),
                     )
                 });
             if let Err(e) = spawned {
                 eprintln!("slot: input {name}: {e}");
+                opened
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&node);
             }
+        }
+        if dev == Path::new(DEV) {
+            let dev_dir = dev.to_path_buf();
+            let sys_dir = sys.to_path_buf();
+            let queue = pending.clone();
+            let wake_hp = wake.clone();
+            let steers = stick.clone();
+            let rstick = right_stick.clone();
+            let opened_hp = opened.clone();
+            let trace_hp = trace.clone();
+            let _ = std::thread::Builder::new()
+                .name("slot-input-hotplug".into())
+                .spawn(move || {
+                    hotplug_loop(
+                        dev_dir, sys_dir, queue, wake_hp, steers, rstick, opened_hp, trace_hp,
+                    )
+                });
         }
         DeviceInput {
             held,
@@ -211,6 +244,90 @@ fn quicken_poll(sys: &Path, node: &Path) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn hotplug_loop(
+    dev: PathBuf,
+    sys: PathBuf,
+    pending: Arc<Mutex<Vec<RawEvent>>>,
+    wake: Arc<IdleWake>,
+    steers: Arc<AtomicBool>,
+    right_stick: Arc<AtomicBool>,
+    opened: Arc<Mutex<HashSet<PathBuf>>>,
+    trace: Option<Arc<Trace>>,
+) {
+    loop {
+        let wait = if crate::bt::is_powered() {
+            Duration::from_millis(1500)
+        } else {
+            Duration::from_millis(5000)
+        };
+        std::thread::sleep(wait);
+        let Ok(entries) = std::fs::read_dir(&dev) else {
+            continue;
+        };
+        let mut candidates: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("event"))
+            })
+            .collect();
+        candidates.sort();
+        for node in candidates {
+            if opened
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&node)
+            {
+                continue;
+            }
+            if !is_external_gamepad(&sys, &node) {
+                continue;
+            }
+            eprintln!(
+                "slot: input hotplug {} ({})",
+                node.display(),
+                device_name(&sys, &node)
+            );
+            opened
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(node.clone());
+            let q = pending.clone();
+            let w = wake.clone();
+            let s = steers.clone();
+            let r = right_stick.clone();
+            let o = opened.clone();
+            let t = trace.clone();
+            let label = node.display().to_string();
+            let node_thread = node.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("slot-bt-pad-{label}"))
+                .spawn(move || {
+                    read_node(
+                        Keymap::ExternalGamepad,
+                        &node_thread,
+                        &q,
+                        &w,
+                        &s,
+                        &r,
+                        &o,
+                        t.as_deref(),
+                    )
+                });
+            if let Err(e) = spawned {
+                eprintln!("slot: input hotplug {label}: {e}");
+                opened
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&node);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn read_node(
     keymap: Keymap,
     node: &Path,
@@ -218,6 +335,7 @@ fn read_node(
     wake: &IdleWake,
     steers: &AtomicBool,
     right_stick: &AtomicBool,
+    opened: &Mutex<HashSet<PathBuf>>,
     trace: Option<&Trace>,
 ) {
     let label = node
@@ -229,18 +347,34 @@ fn read_node(
         Ok(f) => f,
         Err(e) => {
             eprintln!("slot: input {}: {e}", node.display());
+            opened
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(node);
             return;
         }
     };
+    #[cfg(unix)]
+    if keymap == Keymap::ExternalGamepad {
+        let cx = super::evdev::read_abs_cal(&file, ABS_X);
+        let cy = super::evdev::read_abs_cal(&file, ABS_Y);
+        let cl = super::evdev::read_abs_cal(&file, ABS_Z)
+            .or_else(|| super::evdev::read_abs_cal(&file, ABS_BRAKE));
+        let cr = super::evdev::read_abs_cal(&file, ABS_RZ)
+            .or_else(|| super::evdev::read_abs_cal(&file, ABS_GAS));
+        hat.set_abs_cal(cx, cy);
+        hat.set_trigger_cal(cl, cr);
+    }
+    let mut held_buttons: Vec<Btn> = Vec::new();
     let mut buf = [0u8; EVENT_BYTES * 16];
     loop {
         let read = match file.read(&mut buf) {
-            Ok(0) => return,
+            Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
                 eprintln!("slot: input {}: {e}", node.display());
-                return;
+                break;
             }
         };
         let mut events = Vec::new();
@@ -263,10 +397,35 @@ fn read_node(
         if events.is_empty() {
             continue;
         }
+        if keymap == Keymap::ExternalGamepad {
+            for ev in &events {
+                match ev {
+                    RawEvent::Down(b) => {
+                        if !held_buttons.contains(b) {
+                            held_buttons.push(*b);
+                        }
+                    }
+                    RawEvent::Up(b) => {
+                        held_buttons.retain(|cur| cur != b);
+                    }
+                }
+            }
+        }
         queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .extend(events);
+        wake.notify();
+    }
+    opened
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(node);
+    if !held_buttons.is_empty() {
+        queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(held_buttons.into_iter().map(RawEvent::Up));
         wake.notify();
     }
 }

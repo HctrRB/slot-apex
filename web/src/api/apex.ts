@@ -327,3 +327,40 @@ export async function deletePatch(platform: string, name: string): Promise<void>
   )
   if (!res.ok) throw new Error(`Delete failed (${res.status})`)
 }
+
+export interface BtDevice {
+  mac: string
+  paired: boolean
+  connected: boolean
+  icon: string
+  kind: 'audio' | 'controller' | 'other'
+  name: string
+}
+
+export interface BtStatus {
+  powered: boolean
+  busy: string | null
+  error: string | null
+  activeAudioMac: string | null
+  activeAudioName: string | null
+  devices: BtDevice[]
+}
+
+export async function getBluetoothStatus(): Promise<BtStatus> {
+  const res = await fetch('/api/bluetooth', { headers: authHeaders() })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return res.json()
+}
+
+export async function bluetoothAction(
+  action: 'on' | 'off' | 'scan' | 'refresh' | 'pair' | 'connect' | 'disconnect' | 'forget',
+  mac?: string,
+): Promise<BtStatus> {
+  const res = await fetch('/api/bluetooth', {
+    method: 'POST',
+    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify(mac ? { action, mac } : { action }),
+  })
+  if (!res.ok) throw new Error(`Bluetooth failed (${res.status})`)
+  return res.json()
+}

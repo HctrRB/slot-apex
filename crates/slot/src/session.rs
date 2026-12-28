@@ -871,7 +871,7 @@ impl Session {
             emu.set_rewind_budget_mb(apex.rewind_buffer.mb() as u8);
             let mono = crate::audio::MonoMode::parse(&apex.mono_mode)
                 .unwrap_or_default()
-                .active(self.app.headphones());
+                .active(self.app.headphones() || crate::bt::active_audio_mac().is_some());
             let eq = crate::audio::SpeakerEq::parse(&apex.speaker_eq).unwrap_or_default();
             let boost = crate::audio::VolumeBoost::parse(&apex.volume_boost).unwrap_or_default();
             emu.set_audio_dsp(mono, eq, boost);
@@ -981,7 +981,7 @@ impl Session {
             emu.set_rewind_speed(apex.rewind_speed);
             let mono = crate::audio::MonoMode::parse(&apex.mono_mode)
                 .unwrap_or_default()
-                .active(self.app.headphones());
+                .active(self.app.headphones() || crate::bt::active_audio_mac().is_some());
             let eq = crate::audio::SpeakerEq::parse(&apex.speaker_eq).unwrap_or_default();
             let boost = crate::audio::VolumeBoost::parse(&apex.volume_boost).unwrap_or_default();
             emu.set_audio_dsp(mono, eq, boost);

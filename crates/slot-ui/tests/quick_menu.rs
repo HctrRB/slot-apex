@@ -102,6 +102,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
         [
             "Apex",
             "Wi-Fi",
+            "Bluetooth",
             "Date & Time",
             "Nickname",
             "Lid Power Off",
@@ -230,6 +231,8 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::Network,
             QuickRow::Wifi,
             QuickRow::Networks,
+            QuickRow::Bluetooth,
+            QuickRow::PlayBluetooth,
             QuickRow::CheckUpdates,
             QuickRow::Server,
             QuickRow::Romm,
@@ -452,7 +455,7 @@ fn the_in_game_pages_hold_their_rows_in_order() {
     );
     assert_eq!(
         QuickRow::SETTINGS.map(QuickRow::label),
-        ["Screen", "Gameplay", "Controls", "Apex"]
+        ["Screen", "Gameplay", "Controls", "Apex", "Bluetooth"]
     );
     assert_eq!(
         QuickRow::CONTROLS.map(QuickRow::label),
