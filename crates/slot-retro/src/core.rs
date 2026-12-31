@@ -105,6 +105,8 @@ pub trait RetroCore: Send {
     }
     fn set_touch(&mut self, _at: Option<(u8, u8)>) {}
     fn set_lid(&mut self, _shut: bool) {}
+    /// Simulated tilt/gyro axes in `[-1.0, 1.0]` (`x`: left/right, `y`: up/down).
+    fn set_tilt(&mut self, _x: f32, _y: f32) {}
     fn takes_xy(&self) -> bool {
         false
     }

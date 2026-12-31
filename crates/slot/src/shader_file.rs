@@ -4,8 +4,19 @@
 //! safely to the built-in shader.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const DIR: &str = "Shaders";
+
+static SHADER_GEN: AtomicU64 = AtomicU64::new(1);
+
+pub fn generation() -> u64 {
+    SHADER_GEN.load(Ordering::Relaxed)
+}
+
+pub fn bump_generation() {
+    SHADER_GEN.fetch_add(1, Ordering::Relaxed);
+}
 
 /// Lists `.glsl` and `.glslp` files in `Shaders/`, sorted case-insensitively.
 pub fn list(root: &Path) -> Vec<String> {
@@ -28,6 +39,25 @@ pub fn list(root: &Path) -> Vec<String> {
             .then_with(|| a.cmp(b))
     });
     files
+}
+
+/// Lists supported single-pass `.glsl` and `.glslp` files in `Shaders/`.
+pub fn list_supported(root: &Path) -> Vec<String> {
+    list(root)
+        .into_iter()
+        .filter(|name| load(root, name).is_ok())
+        .collect()
+}
+
+/// Clean short display label for a custom shader filename in the console menu.
+pub fn display_label(name: &str) -> String {
+    const MAX: usize = 24;
+    if name.chars().count() <= MAX {
+        return name.to_string();
+    }
+    let mut out: String = name.chars().take(MAX - 3).collect();
+    out.push_str("...");
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

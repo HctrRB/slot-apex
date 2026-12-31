@@ -304,6 +304,9 @@ pub fn shaders(root: &Path, req: Request) -> Reply {
             if let Err(e) = slot_store::atomic_write(&dir.join(&name), &bytes) {
                 return Reply::error(500, &format!("{e}"));
             }
+            // Bump generation so running console notices newly uploaded shaders immediately.
+            crate::shader_file::bump_generation();
+            let _ = write_apex_state(root, &read_apex_state(root));
             Reply::json(json!({ "ok": true, "name": name }))
         }
         "DELETE" => {
@@ -314,6 +317,8 @@ pub fn shaders(root: &Path, req: Request) -> Reply {
                 return Reply::error(400, "invalid filename");
             }
             let _ = fs::remove_file(dir.join(name));
+            crate::shader_file::bump_generation();
+            let _ = write_apex_state(root, &read_apex_state(root));
             Reply::json(json!({ "ok": true }))
         }
         _ => Reply::error(405, "method not allowed"),
@@ -349,6 +354,8 @@ pub fn bgm(root: &Path, req: Request) -> Reply {
             if let Err(e) = slot_store::atomic_write(&dir.join(&name), &bytes) {
                 return Reply::error(500, &format!("{e}"));
             }
+            // Bump generation so running console reloads BGM tracks if enabled.
+            let _ = write_apex_state(root, &read_apex_state(root));
             Reply::json(json!({ "ok": true, "name": name }))
         }
         "DELETE" => {
@@ -359,6 +366,7 @@ pub fn bgm(root: &Path, req: Request) -> Reply {
                 return Reply::error(400, "invalid filename");
             }
             let _ = fs::remove_file(dir.join(name));
+            let _ = write_apex_state(root, &read_apex_state(root));
             Reply::json(json!({ "ok": true }))
         }
         _ => Reply::error(405, "method not allowed"),
@@ -408,11 +416,7 @@ pub fn cheats(root: &Path, req: Request) -> Reply {
         return Reply::json(json!({ "ok": true, "size": bytes.len() }));
     }
     if req.path.len() == 4 {
-        let plat_str = req.path[2].to_ascii_uppercase();
-        let Some(platform) = [Platform::Gba, Platform::Gbc, Platform::Gb]
-            .into_iter()
-            .find(|p| p.dir_name() == plat_str)
-        else {
+        let Some(platform) = parse_platform(&req.path[2]).filter(|p| *p != Platform::Gbav) else {
             return Reply::error(400, "invalid platform");
         };
         let name = req.path[3].clone();
@@ -601,13 +605,38 @@ pub fn telemetry(req: Request) -> Reply {
     }))
 }
 
-fn parse_platform(s: &str) -> Option<Platform> {
+pub(super) fn parse_platform(s: &str) -> Option<Platform> {
     match s.to_ascii_uppercase().as_str() {
         "GBA" => Some(Platform::Gba),
         "GBAV" => Some(Platform::Gbav),
         "GBC" => Some(Platform::Gbc),
         "GB" => Some(Platform::Gb),
         _ => None,
+    }
+}
+
+pub fn hidden_games(root: &Path, req: Request) -> Reply {
+    match req.method.as_str() {
+        "GET" => Reply::json(json!({ "hidden": crate::hidden::load(root) })),
+        "POST" | "PUT" => {
+            let bytes = match read_body_bytes(req, 16 * 1024) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                return Reply::error(400, "invalid json");
+            };
+            let Some(platform) = v["platform"].as_str().and_then(parse_platform) else {
+                return Reply::error(400, "invalid platform");
+            };
+            let Some(rom) = v["rom"].as_str().filter(|n| valid_filename(n)) else {
+                return Reply::error(400, "invalid rom filename");
+            };
+            let now_hidden = crate::hidden::toggle(root, platform, rom);
+            let _ = write_apex_state(root, &read_apex_state(root));
+            Reply::json(json!({ "ok": true, "hidden": now_hidden }))
+        }
+        _ => Reply::error(405, "method not allowed"),
     }
 }
 
@@ -868,5 +897,31 @@ mod tests {
             ),
         );
         assert_eq!(status_of(unk), 400);
+    }
+
+    #[test]
+    fn hidden_games_api_toggles_and_lists_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let post = hidden_games(
+            dir.path(),
+            req(
+                "POST",
+                &["api", "hidden"],
+                br#"{"platform":"GBA","rom":"Secret.gba"}"#.to_vec(),
+            ),
+        );
+        assert_eq!(status_of(post), 200);
+        assert!(crate::hidden::load(dir.path()).contains("Games/GBA/Secret.gba"));
+
+        let post2 = hidden_games(
+            dir.path(),
+            req(
+                "POST",
+                &["api", "hidden"],
+                br#"{"platform":"GBA","rom":"Secret.gba"}"#.to_vec(),
+            ),
+        );
+        assert_eq!(status_of(post2), 200);
+        assert!(crate::hidden::load(dir.path()).is_empty());
     }
 }

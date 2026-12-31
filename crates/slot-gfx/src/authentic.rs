@@ -114,26 +114,26 @@ struct Dots {
     shadow_opacity: f32,
 }
 
-/// dmg-3x.
+/// dmg-3x, brightened subtly for a backlit panel.
 const DMG: Dots = Dots {
     panel: 0xa1a100,
     ink: 0x005aaa,
     baseline_alpha: 0.05,
     grey_balance: 2.6,
     contrast: 0.7,
-    screen_light: 0.85,
+    screen_light: 0.94,
     pixel_opacity: 0.9,
     shadow_opacity: 0.9,
 };
 
-/// gb-pocket-3x.
+/// gb-pocket-3x, brightened subtly for a backlit panel.
 const POCKET: Dots = Dots {
     panel: 0xa6ac84,
     ink: 0x121922,
     baseline_alpha: 0.03,
     grey_balance: 3.5,
     contrast: 0.8,
-    screen_light: 0.9,
+    screen_light: 0.96,
     pixel_opacity: 0.95,
     shadow_opacity: 0.9,
 };
@@ -147,9 +147,8 @@ const LIGHT: Dots = Dots {
 };
 
 /// How much of a dot's ink its shadow carries, for every unit of the model's shadow
-/// strength. Measured from dmg-3x drawing Metroid II at 3x: under a black sky the panel
-/// keeps 0.72 of its light where gaps cross, and the ink in front of a dot hides most of it.
-const SHADOW: f32 = 0.45;
+/// strength (softened so backlit play stays crisp and readable).
+const SHADOW: f32 = 0.32;
 
 /// The share of each neighbour's ink a gap between dots takes (dmg-3x's neighbour blending).
 const GAP: f32 = 0.38;
@@ -180,14 +179,9 @@ impl Dots {
     }
 }
 
-/// The relative luminance of a linear colour.
-fn luminance(c: [f32; 3]) -> f32 {
-    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
-}
-
-/// The GBC's white, in linear light: BGB's GBC reality white.
+/// The GBC's warm sage-ivory white, lifted for comfortable backlit viewing.
 fn gbc_white() -> [f32; 3] {
-    linear(rgb(0x868c7a))
+    linear(rgb(0xd4d9c8))
 }
 
 impl Screen {
@@ -198,46 +192,41 @@ impl Screen {
             Screen::Dmg => DMG.look([keep(61.0), keep(21.0)]),
             Screen::Pocket => POCKET.look([keep(30.0), keep(10.0)]),
             Screen::Light => LIGHT.look([keep(30.0), keep(10.0)]),
-            // BGB's GBC reality white and black. Its blue lies outside sRGB, and BGB draws
-            // the red in it darker than the black level, as the screen's own red is.
+            // Balanced GBC Authentic: preserves the classic sage-ivory panel tint, dark
+            // teal-black floor, and pixel grid without dimming the screen into murky grey.
             Screen::Gbc => {
-                let (white, dark) = (gbc_white(), linear(rgb(0x0e191c)));
+                let (white, dark) = (gbc_white(), linear(rgb(0x162226)));
                 Look {
                     light: white,
                     dark,
                     response: [
-                        0.9173, 0.0822, 0.1309, 0.1560, 0.6685, 0.1116, -0.0732, 0.2493, 0.7574,
+                        0.9420, 0.0575, 0.0916, 0.1092, 0.7680, 0.0781, -0.0512, 0.1745, 0.8303,
                     ],
-                    gamma: [2.2, 2.2 * 0.775, 2.2 * 0.725],
+                    gamma: [2.2, 2.2 * 0.86, 2.2 * 0.82],
                     least: [0, 1, 2].map(|i| -dark[i] / (white[i] - dark[i])),
-                    // A macro photograph shows a sparkly reflector through the filters, and
-                    // an opaque dark grid around the pixels, wider between rows.
-                    grain: 0.03,
-                    lcd: [0.0, 1.0, 0.6, 0.85],
+                    grain: 0.012,
+                    lcd: [0.0, 1.0, 0.30, 0.42],
                     ink: [0.0; 4],
                     glass: [0.0; 3],
                     ghost: [keep(16.0), keep(8.0)],
                 }
             }
-            // White is the panel's tint at the GBC white's luminance; black is a 35th of
-            // white's light, a little tinted the way the panel's black measured.
+            // Balanced GBA Authentic: cool-ivory backlit white (~88% sRGB) and 65/35
+            // Pokefan531-to-identity row-normalized matrix with crisp, subtle pixel gaps.
             Screen::Gba => {
-                let tint_white = linear(rgb(0xdef6ff));
-                let gain = luminance(gbc_white()) / luminance(tint_white);
-                let white = tint_white.map(|c| c * gain);
+                let white = linear(rgb(0xdbe8ee));
                 let tint = [1.02, 0.97, 1.06];
                 let response = [
-                    0.8988, 0.1163, 0.1831, 0.2229, 0.6217, 0.2438, -0.1217, 0.2620, 0.5731,
+                    0.9342, 0.0756, 0.1190, 0.1449, 0.7541, 0.1585, -0.0791, 0.1703, 0.7225,
                 ];
                 Look {
                     light: white,
-                    dark: [0, 1, 2].map(|i| white[i] / 35.0 * tint[i]),
-                    response: response.map(|v| v * 0.8915),
+                    dark: [0, 1, 2].map(|i| white[i] / 38.0 * tint[i]),
+                    response,
                     gamma: [2.2; 3],
                     least: [0.0; 3],
-                    // The GBA's reflector glints under a lamp rather than showing grain.
                     grain: 0.0,
-                    lcd: [0.0, 0.0, 0.45, 0.20],
+                    lcd: [0.0, 0.0, 0.26, 0.16],
                     ink: [0.0; 4],
                     glass: [0.0; 3],
                     ghost: [keep(20.0), keep(10.0)],

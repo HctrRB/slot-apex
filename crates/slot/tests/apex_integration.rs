@@ -251,3 +251,32 @@ fn audio_dsp_playtime_titles_hidden_cheats_and_i18n_work_together() {
     let _ = CpuGovernor::Schedutil;
     let _ = write_apex_state(dir.path(), &ApexState::default());
 }
+
+#[test]
+fn hidden_games_filter_shelf_and_rtc_offset_shifts_wall_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("Games/GBA")).unwrap();
+    fs::create_dir_all(dir.path().join("Config")).unwrap();
+    fs::write(dir.path().join("Games/GBA/Alpha.gba"), vec![0u8; 256]).unwrap();
+    fs::write(dir.path().join("Games/GBA/Secret.gba"), vec![0u8; 256]).unwrap();
+    fs::write(dir.path().join("Config/slot.state"), "clock_set=true\n").unwrap();
+
+    assert!(hidden::toggle(dir.path(), Platform::Gba, "Secret.gba"));
+
+    let mut app = slot::app::App::boot(dir.path());
+    let stems: Vec<String> = app.carts().map(|c| c.stem.clone()).collect();
+    assert_eq!(stems, vec!["Alpha".to_string()]);
+    let base_wall = app.wall_secs();
+
+    let mut apex = ApexState::default();
+    apex.show_hidden = true;
+    apex.rtc_offset_hours = 3;
+    write_apex_state(dir.path(), &apex).unwrap();
+    app.set_apex_snapshot(apex);
+
+    let stems_shown: Vec<String> = app.carts().map(|c| c.stem.clone()).collect();
+    assert!(stems_shown.contains(&"Alpha".to_string()));
+    assert!(stems_shown.contains(&"Secret".to_string()));
+    let shifted_wall = app.wall_secs();
+    assert!(((shifted_wall - base_wall) - 10_800).abs() <= 2);
+}

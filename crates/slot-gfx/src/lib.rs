@@ -7,6 +7,7 @@ macro_rules! eprintln {
 
 mod authentic;
 mod bezel;
+mod custom_shader;
 mod displaycal;
 mod draw;
 mod ds;
@@ -35,6 +36,8 @@ mod surface;
 
 pub use authentic::Screen;
 pub use bezel::{bezel_column, framed, game_rect, hole_on_top, lifted_rect, screen_rect};
+pub use custom_shader::{preprocess_retroarch_glsl, ColourCorrection, PreprocessedShader};
+pub use displaycal::apply_profile as apply_calibration_profile;
 pub use draw::{paper_bounds, paper_flap_shows, Draw, TexId};
 pub use ds::{
     ds_rect, ds_rect_powered, fps_text, DsOverlay, DsPass, DsScreen, DS_SCREEN_H, DS_SCREEN_W,

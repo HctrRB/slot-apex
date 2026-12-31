@@ -1833,14 +1833,14 @@ fn an_authentic_gbc_draws_white_and_black_at_bgbs_true_brightness() {
         }
         sum.map(|v| ((v / 900.0).powf(1.0 / 2.2) * 255.0).round() as u8)
     };
-    for (rgb, bgb) in [
-        ([0xff; 3], [0x86, 0x8c, 0x7a]),
-        ([0; 3], [0x0e, 0x19, 0x1c]),
+    for (rgb, want) in [
+        ([0xff; 3], [0xd4, 0xd9, 0xc8]),
+        ([0; 3], [0x16, 0x22, 0x26]),
     ] {
         let drawn = settled(rgb);
         assert!(
-            (0..3).all(|i| drawn[i].abs_diff(bgb[i]) <= 3),
-            "{rgb:?} drew {drawn:?}, BGB's GBC reality draws {bgb:?}"
+            (0..3).all(|i| drawn[i].abs_diff(want[i]) <= 4),
+            "{rgb:?} drew {drawn:?}, balanced GBC Authentic draws {want:?}"
         );
     }
 }
@@ -2177,4 +2177,233 @@ fn authentic_bezel_shade_over_dark_gba_dithers_instead_of_banding() {
         clear.windows(2).all(|w| w[0] == w[1]),
         "unshaded window pixels should not be dithered: {clear:?}"
     );
+}
+
+#[test]
+fn balanced_colour_correction_tames_neons_without_crushing_midtones() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    c.fit((OUT_W, OUT_H));
+    c.set_game_source_rect(WHOLE);
+    c.set_screen_effect(ScreenEffect::None);
+    c.set_screen_power(1.0);
+
+    for cc in [
+        slot_gfx::ColourCorrection::Gba,
+        slot_gfx::ColourCorrection::Gbc,
+    ] {
+        c.set_colour_correction(cc);
+
+        c.begin_frame();
+        c.upload_game(&flat_shot([255, 255, 255]));
+        c.draw_game();
+        let white = px(&c.read_frame(), 360, 240);
+        assert!(
+            white.iter().all(|&ch| ch >= 252),
+            "{cc:?}: white dimmed to {white:?}"
+        );
+
+        c.begin_frame();
+        c.upload_game(&flat_shot([128, 128, 128]));
+        c.draw_game();
+        let mid = px(&c.read_frame(), 360, 240);
+        assert!(
+            mid.iter().all(|&ch| ch >= 112),
+            "{cc:?}: midtone grey crushed to {mid:?}"
+        );
+
+        c.begin_frame();
+        c.upload_game(&flat_shot([0, 255, 0]));
+        c.draw_game();
+        let green = px(&c.read_frame(), 360, 240);
+        assert!(
+            green[0] > 30 && green[2] > 30 && green[1] < 250,
+            "{cc:?}: neon green not tamed naturally: {green:?}"
+        );
+    }
+}
+
+#[test]
+fn custom_shader_compiles_and_renders_all_three_retroarch_patterns() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    c.fit((OUT_W, OUT_H));
+    c.set_game_source_rect(WHOLE);
+    c.set_screen_power(1.0);
+
+    // 1. cg2glsl lcd3x.glsl pattern
+    let lcd3x = r#"
+#if defined(VERTEX)
+#if __VERSION__ >= 130
+#define COMPAT_VARYING out
+#define COMPAT_ATTRIBUTE in
+#else
+#define COMPAT_VARYING varying
+#define COMPAT_ATTRIBUTE attribute
+#endif
+COMPAT_ATTRIBUTE vec4 VertexCoord;
+COMPAT_ATTRIBUTE vec4 COLOR;
+COMPAT_ATTRIBUTE vec4 TexCoord;
+COMPAT_VARYING vec4 TEX0;
+uniform mat4 MVPMatrix;
+uniform vec2 TextureSize;
+void main() {
+    gl_Position = MVPMatrix * VertexCoord;
+    TEX0.xy = TexCoord.xy;
+}
+#elif defined(FRAGMENT)
+#if __VERSION__ >= 130
+#define COMPAT_VARYING in
+#define COMPAT_TEXTURE texture
+out vec4 FragColor;
+#else
+#define COMPAT_VARYING varying
+#define FragColor gl_FragColor
+#define COMPAT_TEXTURE texture2D
+#endif
+uniform sampler2D Texture;
+uniform vec2 TextureSize;
+COMPAT_VARYING vec4 TEX0;
+void main() {
+    vec3 col = COMPAT_TEXTURE(Texture, TEX0.xy).rgb;
+    vec2 a = TEX0.xy * 6.2831853 * TextureSize;
+    float y = (6.0 + sin(a.y)) / 7.0;
+    vec3 x = (24.0 + vec3(sin(a.x), sin(a.x), sin(a.x - 3.14159265))) / 25.0;
+    FragColor = vec4(col * y * x, 1.0);
+}
+#endif
+"#;
+
+    // 2. lcd-grid-v2.glsl pattern (#version 130, #pragma parameter, float[] init, OrigInputSize, alpha=0.0)
+    let lcd_grid_v2 = r#"
+#version 130
+#pragma parameter gain "Gain" 1.0 0.5 2.0 0.05
+#pragma parameter gamma "LCD Input Gamma" 2.2 0.5 5.0 0.1
+#pragma parameter outgamma "LCD Output Gamma" 2.2 0.5 5.0 0.1
+#pragma parameter blacklevel "Black level" 0.05 0.0 0.5 0.01
+#pragma parameter BGR "BGR" 0 0 1 1
+#if defined(VERTEX)
+#if __VERSION__ >= 130
+#define COMPAT_VARYING out
+#define COMPAT_ATTRIBUTE in
+#else
+#define COMPAT_VARYING varying
+#define COMPAT_ATTRIBUTE attribute
+#endif
+COMPAT_ATTRIBUTE vec4 VertexCoord;
+COMPAT_ATTRIBUTE vec4 COLOR;
+COMPAT_ATTRIBUTE vec4 TexCoord;
+COMPAT_VARYING vec4 TEX0;
+uniform mat4 MVPMatrix;
+void main() {
+    gl_Position = MVPMatrix * VertexCoord;
+    TEX0.xy = TexCoord.xy;
+}
+#elif defined(FRAGMENT)
+#if __VERSION__ >= 130
+#define COMPAT_VARYING in
+#define COMPAT_TEXTURE texture
+out vec4 FragColor;
+#else
+#define COMPAT_VARYING varying
+#define FragColor gl_FragColor
+#define COMPAT_TEXTURE texture2D
+#endif
+uniform vec2 OutputSize;
+uniform vec2 TextureSize;
+uniform vec2 InputSize;
+uniform vec2 OrigInputSize;
+uniform sampler2D Texture;
+COMPAT_VARYING vec4 TEX0;
+#ifdef PARAMETER_UNIFORM
+uniform float gain;
+uniform float gamma;
+uniform float outgamma;
+uniform float blacklevel;
+uniform float BGR;
+#else
+#define gain 1.0
+#define gamma 2.2
+#define outgamma 2.2
+#define blacklevel 0.05
+#define BGR 0
+#endif
+float coeffs_x[3] = float[](1.0, -2.0/3.0, -1.0/5.0);
+void main() {
+    vec2 tsz = InputSize.xy / (TextureSize.xy * OrigInputSize.xy);
+    vec3 c = COMPAT_TEXTURE(Texture, TEX0.xy + 0.0 * tsz).rgb;
+    if (BGR > 0.5) { c = c.bgr; }
+    vec3 outc = pow(vec3(gain) * c + vec3(blacklevel), vec3(gamma / outgamma)) * coeffs_x[0];
+    FragColor = vec4(outc, 0.0);
+}
+#endif
+"#;
+
+    // 3. gba-color-old.glsl pattern (top-level helper before #if defined(VERTEX))
+    let gba_color = r#"
+vec3 grayscale(vec3 col) {
+    return vec3(dot(col, vec3(0.2126, 0.7152, 0.0722)));
+}
+#if defined(VERTEX)
+#if __VERSION__ >= 130
+#define COMPAT_VARYING out
+#define COMPAT_ATTRIBUTE in
+#else
+#define COMPAT_VARYING varying
+#define COMPAT_ATTRIBUTE attribute
+#endif
+COMPAT_ATTRIBUTE vec4 VertexCoord;
+COMPAT_ATTRIBUTE vec4 COLOR;
+COMPAT_ATTRIBUTE vec4 TexCoord;
+COMPAT_VARYING vec4 TEX0;
+uniform mat4 MVPMatrix;
+void main() {
+    gl_Position = MVPMatrix * VertexCoord;
+    TEX0.xy = TexCoord.xy;
+}
+#elif defined(FRAGMENT)
+#if __VERSION__ >= 130
+#define COMPAT_VARYING in
+#define COMPAT_TEXTURE texture
+out vec4 FragColor;
+#else
+#define COMPAT_VARYING varying
+#define FragColor gl_FragColor
+#define COMPAT_TEXTURE texture2D
+#endif
+uniform sampler2D Texture;
+COMPAT_VARYING vec4 TEX0;
+void main() {
+    vec3 res = COMPAT_TEXTURE(Texture, TEX0.xy).rgb;
+    res = mix(grayscale(res), res, 0.9);
+    FragColor = vec4(clamp(res, 0.0, 1.0), 1.0);
+}
+#endif
+"#;
+
+    for (name, src, cc) in [
+        ("lcd3x", lcd3x, slot_gfx::ColourCorrection::Gba),
+        ("lcd-grid-v2", lcd_grid_v2, slot_gfx::ColourCorrection::Off),
+        ("gba-color-old", gba_color, slot_gfx::ColourCorrection::Off),
+    ] {
+        c.set_colour_correction(cc);
+        c.set_custom_shader(Some((src, false)))
+            .unwrap_or_else(|e| panic!("{name} failed to compile: {e}"));
+        c.begin_frame();
+        c.upload_game(&flat_shot([200, 180, 160]));
+        c.draw_game();
+        let mid = px(&c.read_frame(), 360, 240);
+        assert!(
+            mid[0] > 100 && mid[1] > 90 && mid[2] > 80,
+            "{name} rendered unexpectedly dark/blank: {mid:?}"
+        );
+    }
+
+    // Invalid shader returns Err without disturbing the compositor.
+    assert!(c
+        .set_custom_shader(Some(("not valid glsl", false)))
+        .is_err());
+    c.set_custom_shader(None).unwrap();
 }

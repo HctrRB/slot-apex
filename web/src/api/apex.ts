@@ -364,3 +364,14 @@ export async function bluetoothAction(
   if (!res.ok) throw new Error(`Bluetooth failed (${res.status})`)
   return res.json()
 }
+
+export async function toggleHiddenGame(platform: string, rom: string): Promise<boolean> {
+  const res = await fetch('/api/hidden', {
+    method: 'POST',
+    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ platform, rom }),
+  })
+  if (!res.ok) throw new Error(`Toggle hidden failed (${res.status})`)
+  const data = await res.json()
+  return Boolean(data.hidden)
+}

@@ -1,9 +1,10 @@
 use crate::authentic::Screen;
+use crate::custom_shader::{ColourCorrection, CustomShader};
 use crate::ghost::{FrameBlend, Ghost, Lcd};
 use crate::lcd3x::ScreenEffect;
 use crate::power::{screen_brightness, screen_rect_above};
 use crate::quad::Quad;
-use crate::shaders::{GAME_FRAG, RECT_VERT};
+use crate::shaders::{BLIT_VERT, CC_FRAG, GAME_FRAG, RECT_VERT};
 use crate::surface::{GfxError, OUT_H, OUT_W};
 
 pub const SCALE: u32 = 3;
@@ -13,6 +14,104 @@ pub const SRC_H: u32 = OUT_H / SCALE;
 pub const WHOLE_TEXTURE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 const FULL: [f32; 4] = [0.0, 0.0, OUT_W as f32, OUT_H as f32];
+
+struct CcPass {
+    prog: gl::types::GLuint,
+    u_cc: gl::types::GLint,
+    fbo: gl::types::GLuint,
+    tex: gl::types::GLuint,
+}
+
+impl CcPass {
+    fn ensure() -> Result<Self, GfxError> {
+        let prog = crate::shaders::program(BLIT_VERT, CC_FRAG)?;
+        let tex = crate::gl::texture(SRC_W, SRC_H, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::RGBA, None);
+        unsafe {
+            let mut prev_fbo = 0;
+            gl::GetIntegerv(gl::FRAMEBUFFER_BINDING, &mut prev_fbo);
+            let mut fbo = 0;
+            gl::GenFramebuffers(1, &mut fbo);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, fbo);
+            gl::FramebufferTexture2D(
+                gl::FRAMEBUFFER,
+                gl::COLOR_ATTACHMENT0,
+                gl::TEXTURE_2D,
+                tex,
+                0,
+            );
+            let status = gl::CheckFramebufferStatus(gl::FRAMEBUFFER);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, prev_fbo as gl::types::GLuint);
+            if status != gl::FRAMEBUFFER_COMPLETE {
+                gl::DeleteFramebuffers(1, &fbo);
+                gl::DeleteTextures(1, &tex);
+                gl::DeleteProgram(prog);
+                return Err(GfxError::Framebuffer(status));
+            }
+            gl::UseProgram(prog);
+            gl::Uniform1i(crate::gl::uniform_location(prog, "u_tex"), 0);
+            gl::Uniform4f(
+                crate::gl::uniform_location(prog, "u_uv"),
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+            );
+            let u_cc = crate::gl::uniform_location(prog, "u_cc");
+            Ok(Self {
+                prog,
+                u_cc,
+                fbo,
+                tex,
+            })
+        }
+    }
+
+    fn apply(
+        &self,
+        src: gl::types::GLuint,
+        mode: ColourCorrection,
+        filter: gl::types::GLenum,
+        quad: &Quad,
+    ) -> gl::types::GLuint {
+        unsafe {
+            let mut prev_fbo = 0;
+            gl::GetIntegerv(gl::FRAMEBUFFER_BINDING, &mut prev_fbo);
+            let mut prev_vp = [0i32; 4];
+            gl::GetIntegerv(gl::VIEWPORT, prev_vp.as_mut_ptr());
+            let blend_was_on = gl::IsEnabled(gl::BLEND) != 0;
+
+            gl::BindFramebuffer(gl::FRAMEBUFFER, self.fbo);
+            gl::Viewport(0, 0, SRC_W as i32, SRC_H as i32);
+            gl::Disable(gl::BLEND);
+            gl::UseProgram(self.prog);
+            gl::Uniform1f(self.u_cc, mode.mode());
+            gl::ActiveTexture(gl::TEXTURE0);
+            gl::BindTexture(gl::TEXTURE_2D, src);
+            quad.draw();
+
+            gl::BindTexture(gl::TEXTURE_2D, self.tex);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, filter as i32);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, filter as i32);
+
+            gl::BindFramebuffer(gl::FRAMEBUFFER, prev_fbo as gl::types::GLuint);
+            gl::Viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+            if blend_was_on {
+                gl::Enable(gl::BLEND);
+            }
+        }
+        self.tex
+    }
+}
+
+impl Drop for CcPass {
+    fn drop(&mut self) {
+        unsafe {
+            gl::DeleteFramebuffers(1, &self.fbo);
+            gl::DeleteTextures(1, &self.tex);
+            gl::DeleteProgram(self.prog);
+        }
+    }
+}
 
 pub struct GamePass {
     prog: gl::types::GLuint,
@@ -44,6 +143,11 @@ pub struct GamePass {
     u_ink: gl::types::GLint,
     u_glass: gl::types::GLint,
     u_sheen: gl::types::GLint,
+    u_cc: gl::types::GLint,
+    cc: ColourCorrection,
+    cc_pass: Option<CcPass>,
+    custom: Option<(CustomShader, bool)>,
+    frame_count: i32,
     /// How much of the glass's sheen and of its shade the shader lays over Authentic: none
     /// when the bezel carries the glass itself, and no sheen when the reflection is off.
     sheen: [f32; 2],
@@ -85,7 +189,7 @@ impl GamePass {
         );
         let (u_rect, u_bright, u_uv, u_mode, u_paper_size, u_pic, u_fbo, u_origin);
         let (u_light, u_dark, u_response, u_gamma, u_least, u_grain, u_lcd, u_ink, u_glass);
-        let u_sheen;
+        let (u_sheen, u_cc);
         unsafe {
             gl::UseProgram(prog);
             gl::Uniform1i(crate::gl::uniform_location(prog, "u_game"), 0);
@@ -119,6 +223,7 @@ impl GamePass {
             u_ink = crate::gl::uniform_location(prog, "u_ink");
             u_glass = crate::gl::uniform_location(prog, "u_glass");
             u_sheen = crate::gl::uniform_location(prog, "u_sheen");
+            u_cc = crate::gl::uniform_location(prog, "u_cc");
         }
         let mut ghost = Ghost::new()?;
         ghost.set_filter(gl::NEAREST);
@@ -150,6 +255,11 @@ impl GamePass {
             u_ink,
             u_glass,
             u_sheen,
+            u_cc,
+            cc: ColourCorrection::Off,
+            cc_pass: None,
+            custom: None,
+            frame_count: 0,
             sheen: [1.0; 2],
             ramp,
             screen: Screen::Gba,
@@ -224,23 +334,62 @@ impl GamePass {
         self.origin = [x, y];
     }
 
+    fn apply_filter(&mut self, filter: gl::types::GLenum) {
+        unsafe {
+            for game in self.game {
+                gl::BindTexture(gl::TEXTURE_2D, game);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, filter as i32);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, filter as i32);
+            }
+        }
+        self.ghost.set_filter(filter);
+    }
+
+    fn desired_filter(&self) -> gl::types::GLenum {
+        if let Some((_, linear)) = &self.custom {
+            if *linear {
+                gl::LINEAR
+            } else {
+                gl::NEAREST
+            }
+        } else if self.effect == ScreenEffect::Authentic {
+            gl::LINEAR
+        } else {
+            gl::NEAREST
+        }
+    }
+
     pub fn set_effect(&mut self, effect: ScreenEffect, quad: &Quad) {
         if effect != self.effect {
             self.effect = effect;
-            let filter = match effect {
-                ScreenEffect::Authentic => gl::LINEAR,
-                _ => gl::NEAREST,
-            };
-            unsafe {
-                for game in self.game {
-                    gl::BindTexture(gl::TEXTURE_2D, game);
-                    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, filter as i32);
-                    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, filter as i32);
-                }
-            }
-            self.ghost.set_filter(filter);
+            let filter = self.desired_filter();
+            self.apply_filter(filter);
             self.reblend(quad);
         }
+    }
+
+    pub fn set_colour_correction(&mut self, mode: ColourCorrection) {
+        self.cc = mode;
+    }
+
+    pub fn set_custom_shader(
+        &mut self,
+        source: Option<(&str, bool)>,
+        quad: &Quad,
+    ) -> Result<(), GfxError> {
+        match source {
+            Some((src, linear)) => {
+                let shader = CustomShader::new(src)?;
+                self.custom = Some((shader, linear));
+            }
+            None => {
+                self.custom = None;
+            }
+        }
+        let filter = self.desired_filter();
+        self.apply_filter(filter);
+        self.reblend(quad);
+        Ok(())
     }
 
     pub fn set_blend(&mut self, blend: FrameBlend, quad: &Quad) {
@@ -325,6 +474,7 @@ impl GamePass {
         self.at = 1 - self.at;
         let game = self.game[self.at];
         self.held = (self.held + 1).min(2);
+        self.frame_count = self.frame_count.wrapping_add(1);
         unsafe {
             gl::BindTexture(gl::TEXTURE_2D, game);
             gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
@@ -347,9 +497,9 @@ impl GamePass {
         }
     }
 
-    pub fn draw(&self, quad: &Quad) {
+    pub fn draw(&mut self, quad: &Quad) {
         let src = match self.effect {
-            ScreenEffect::Grid if self.layout == FULL => {
+            ScreenEffect::Grid if self.custom.is_none() && self.layout == FULL => {
                 whole_scale_source(self.src, self.fbo_scale)
             }
             _ => self.src,
@@ -362,11 +512,17 @@ impl GamePass {
         self.draw_source(shown, quad, src, self.layout);
     }
 
-    pub fn draw_still(&self, tex: gl::types::GLuint, quad: &Quad) {
+    pub fn draw_still(&mut self, tex: gl::types::GLuint, quad: &Quad) {
         self.draw_source(tex, quad, self.src, self.layout);
     }
 
-    fn draw_source(&self, tex: gl::types::GLuint, quad: &Quad, src: [f32; 4], layout: [f32; 4]) {
+    fn draw_source(
+        &mut self,
+        tex: gl::types::GLuint,
+        quad: &Quad,
+        src: [f32; 4],
+        layout: [f32; 4],
+    ) {
         let (mut x, mut y, mut w, mut h) = placed_in(self.frame(), layout);
         let bright = if self.fills {
             1.0
@@ -378,6 +534,32 @@ impl GamePass {
         let mut src = src;
         if self.bottom > 0.0 {
             src[3] *= (OUT_H as f32 - self.bottom) / OUT_H as f32;
+        }
+        if self.custom.is_some() {
+            let filter = self.desired_filter();
+            let src_tex = if self.cc != ColourCorrection::Off {
+                if self.cc_pass.is_none() {
+                    self.cc_pass = CcPass::ensure().ok();
+                }
+                if let Some(cc_pass) = &self.cc_pass {
+                    cc_pass.apply(tex, self.cc, filter, quad)
+                } else {
+                    tex
+                }
+            } else {
+                tex
+            };
+            if let Some((custom, _)) = &self.custom {
+                custom.draw(
+                    src_tex,
+                    (x, y, w, h),
+                    src,
+                    (SRC_W as f32, SRC_H as f32),
+                    self.fbo_scale,
+                    self.frame_count,
+                );
+            }
+            return;
         }
         if self.effect == ScreenEffect::Authentic && self.pic != WHOLE_TEXTURE {
             // The lit panel fills the screen around a Game Boy or GBC picture, with the same
@@ -407,6 +589,7 @@ impl GamePass {
                 self.pic[2],
                 self.pic[3],
             );
+            gl::Uniform1f(self.u_cc, self.cc.mode());
             if self.effect == ScreenEffect::Authentic {
                 let look = self.screen.look();
                 let [r, g, b] = look.light;

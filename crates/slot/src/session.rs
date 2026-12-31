@@ -55,6 +55,13 @@ pub struct Session {
     last_ra_cache_gen: u64,
     last_ra_status: slot_achievements::SyncStatus,
     last_ra_lang: slot_store::Language,
+    bgm: crate::bgm::BgmPlayer,
+    tilt_held: [bool; 2],
+    play_cart: Option<(Platform, String)>,
+    play_accum_s: f64,
+    play_unflushed_secs: u64,
+    play_new_session: bool,
+    last_playlog_flush: Instant,
 }
 
 impl Session {
@@ -97,7 +104,25 @@ impl Session {
             last_ra_cache_gen: 0,
             last_ra_status: slot_achievements::SyncStatus::Disabled,
             last_ra_lang: slot_store::Language::English,
+            bgm: crate::bgm::BgmPlayer::default(),
+            tilt_held: [false; 2],
+            play_cart: None,
+            play_accum_s: 0.0,
+            play_unflushed_secs: 0,
+            play_new_session: false,
+            last_playlog_flush: Instant::now(),
         };
+        {
+            let apex = session.app.apex_snapshot().clone();
+            let seed = session.app.wall_secs().unsigned_abs();
+            session.bgm.configure(
+                &session.root,
+                apex.bgm_enabled,
+                apex.bgm_volume,
+                apex.bgm_shuffle,
+                seed,
+            );
+        }
         // A game left running comes straight back. Its core loads on its own thread, so start it
         // now and let the card read overlap the rest of the boot. Waiting for the first update
         // left a cold boot (after a power off) idle on the slot for the whole load.
@@ -154,6 +179,7 @@ impl Session {
     }
 
     pub fn close_audio(&mut self) {
+        self.flush_playtime();
         self.sink.close();
     }
 
@@ -173,22 +199,18 @@ impl Session {
         self.app.set_rumble(scaled);
     }
 
+    /// Fires a crisp haptic tick (`ms`) when `menu_haptics` and device rumble are enabled.
+    pub fn trigger_haptic_ms(&mut self, ms: u64, strength: u16) {
+        if !self.app.apex_snapshot().menu_haptics || !self.app.rumble_enabled() {
+            return;
+        }
+        self.haptic_until = Some(Instant::now() + Duration::from_millis(ms));
+        self.rumble(strength);
+    }
+
     /// Fires a crisp 25 ms haptic tick (e.g. on RetroAchievement unlock) when `menu_haptics` is on.
     pub fn trigger_haptic_tick(&mut self) {
-        let enabled = self
-            .app
-            .root()
-            .and_then(|r| {
-                self.apex_cache
-                    .lock()
-                    .ok()
-                    .map(|mut c| c.get(r).menu_haptics)
-            })
-            .unwrap_or(false);
-        if enabled && self.app.rumble_enabled() {
-            self.haptic_until = Some(Instant::now() + Duration::from_millis(25));
-            self.rumble(0x9000);
-        }
+        self.trigger_haptic_ms(25, 0x9000);
     }
 
     pub fn prefetching(&self) -> Option<&std::path::Path> {
@@ -377,6 +399,23 @@ impl Session {
                     continue;
                 }
             }
+            match ev {
+                RawEvent::Down(Btn::L2) => self.tilt_held[0] = true,
+                RawEvent::Up(Btn::L2) => self.tilt_held[0] = false,
+                RawEvent::Down(Btn::R2) => self.tilt_held[1] = true,
+                RawEvent::Up(Btn::R2) => self.tilt_held[1] = false,
+                _ => {}
+            }
+            if self.app.apex_snapshot().tilt_buttons
+                && self.playing()
+                && matches!(
+                    ev,
+                    RawEvent::Down(Btn::L2 | Btn::R2) | RawEvent::Up(Btn::L2 | Btn::R2)
+                )
+            {
+                self.gestures.observe(ev);
+                continue;
+            }
             actions.extend(self.gestures.feed(ev, now));
         }
         actions.extend(self.gestures.tick(now));
@@ -400,6 +439,12 @@ impl Session {
             }
             self.sent = mask.0;
             emu.set_input(mask);
+            let tx = if self.app.apex_snapshot().tilt_buttons && self.playing() {
+                (self.tilt_held[1] as i8 - self.tilt_held[0] as i8) as f32
+            } else {
+                0.0
+            };
+            emu.set_tilt(tx, 0.0);
         }
     }
 
@@ -426,7 +471,31 @@ impl Session {
             _ => {}
         }
         let menu = self.overlaid();
+        let in_ui_nav = menu
+            || matches!(
+                self.app.phase(),
+                Phase::Shelf | Phase::QuickMenu { .. } | Phase::Polaroids { .. }
+            );
         self.bridge_link(|app| app.apply(action));
+        if matches!(
+            action,
+            Action::ShelfLeft
+                | Action::ShelfRight
+                | Action::PreviousShelf
+                | Action::NextShelf
+                | Action::QuickMenu
+                | Action::GameMenu
+                | Action::MenuButton
+                | Action::Insert
+                | Action::Eject
+        ) || (in_ui_nav
+            && matches!(
+                action,
+                Action::GbaDown(Btn::Up | Btn::Down | Btn::Left | Btn::Right | Btn::A | Btn::B)
+            ))
+        {
+            self.trigger_haptic_ms(12, 0x4800);
+        }
         if matches!(
             action,
             Action::VolumeUp | Action::VolumeDown | Action::MuteToggle
@@ -478,14 +547,17 @@ impl Session {
                 repaint = true;
             }
         }
-        if let Some(on) = self.app.take_colour_correction() {
-            if let Some((key, value)) =
-                crate::core::colour_option(self.app.core(), self.app.playing_platform(), on)
-            {
-                if let Some(emu) = &self.emu {
+        if self.app.take_colour_correction().is_some() {
+            // Color correction runs in the GPU shader pass with a balanced matrix instead of
+            // the cores' overly aggressive unlit AGB/GBC color crush; keep repaint = true so
+            // paused games redraw immediately when the setting changes.
+            if let Some(emu) = &self.emu {
+                if let Some((key, value)) =
+                    crate::core::colour_option(self.app.core(), self.app.playing_platform(), false)
+                {
                     emu.set_option(key, value);
-                    repaint = true;
                 }
+                repaint = true;
             }
         }
         if let Some(codes) = self.app.take_cheat_codes() {
@@ -517,13 +589,24 @@ impl Session {
                 self.app.peer_lost();
             }
         }
-        self.sink.ring().set_awake(self.app.expects_sound());
+        let bgm_active = matches!(self.app.phase(), Phase::Shelf | Phase::QuickMenu { .. })
+            && !self.has_core()
+            && !self.dozing();
+        self.sink.ring().set_awake(
+            self.app.expects_sound() || (bgm_active && self.app.apex_snapshot().bgm_enabled),
+        );
         if let Some(sfx) = self.app.take_sfx() {
             self.play_sfx(sfx);
         }
         for cue in self.app.take_print_cues() {
             self.play_print_cue(cue);
         }
+        self.bgm.pump(
+            &self.sink.ring(),
+            bgm_active,
+            self.app.output_volume(),
+            self.app.wall_secs().unsigned_abs(),
+        );
         self.sync_core();
         self.sync_reload();
         if !self.has_core() {
@@ -543,6 +626,7 @@ impl Session {
         self.sync_ff_hud();
         self.sync_rumble();
         self.sync_autosave_sram();
+        self.sync_playtime(dt);
         self.sync_pad();
         let now = self.app.now();
         self.prefetch.browse(self.app.browsed_rom(), now);
@@ -680,6 +764,9 @@ impl Session {
         }
         let stem = match self.app.phase() {
             Phase::Shelf => {
+                if self.emu.is_some() {
+                    self.flush_playtime();
+                }
                 self.opening = None;
                 self.emu = None;
                 return;
@@ -740,7 +827,7 @@ impl Session {
         let clean = self.app.starting_clean() || switched;
         let player = self.app.link_player();
         let chosen = self.app.core_gb_colors();
-        let colour = self.app.core_colour_correction_for(platform);
+        let colour = false;
         let join = std::thread::Builder::new()
             .name("slot-open".into())
             .spawn(move || {
@@ -891,7 +978,62 @@ impl Session {
         self.emu = Some(emu);
         self.launches += 1;
         self.sunlight_sent = None;
+        if let Some(cart) = self.app.seated_cart() {
+            let next = (cart.platform, cart.stem.clone());
+            if self.play_cart.as_ref() != Some(&next) {
+                self.flush_playtime();
+                self.play_cart = Some(next);
+                self.play_accum_s = 0.0;
+                self.play_unflushed_secs = 0;
+                self.play_new_session = true;
+                self.last_playlog_flush = Instant::now();
+            }
+        }
         true
+    }
+
+    fn sync_playtime(&mut self, dt: f32) {
+        if self.playing() && self.emu.is_some() {
+            self.play_accum_s += f64::from(dt.clamp(0.0, 0.25));
+            let whole = self.play_accum_s.floor() as u64;
+            if whole > 0 {
+                self.play_accum_s -= whole as f64;
+                self.play_unflushed_secs = self.play_unflushed_secs.saturating_add(whole);
+            }
+            if self.play_unflushed_secs >= 60
+                && self.last_playlog_flush.elapsed() >= Duration::from_secs(60)
+            {
+                self.flush_playtime();
+            }
+        }
+    }
+
+    pub fn flush_playtime(&mut self) {
+        let secs = self.play_unflushed_secs;
+        if secs == 0 {
+            return;
+        }
+        let Some((platform, stem)) = self.play_cart.clone() else {
+            return;
+        };
+        self.play_unflushed_secs = 0;
+        self.last_playlog_flush = Instant::now();
+        let now_epoch = self.app.wall_secs().max(0) as u64;
+        let is_new = std::mem::replace(&mut self.play_new_session, false);
+        let mut log = crate::playtime::PlayLog::load(&self.root);
+        if is_new {
+            log.record(platform, &stem, secs, now_epoch);
+        } else {
+            let key = crate::playtime::PlayLog::key(platform, &stem);
+            match log.games.get_mut(&key) {
+                Some(entry) => {
+                    entry.total_secs = entry.total_secs.saturating_add(secs);
+                    entry.last_played = entry.last_played.max(now_epoch);
+                }
+                None => log.record(platform, &stem, secs, now_epoch),
+            }
+        }
+        log.save(&self.root);
     }
 
     /// Every 60s during single-player play, checks if battery SRAM changed and atomically
@@ -977,6 +1119,14 @@ impl Session {
             std::sync::atomic::Ordering::Relaxed,
         );
         self.app.set_apex_snapshot(apex.clone());
+        self.bgm.configure(
+            &self.root,
+            apex.bgm_enabled,
+            apex.bgm_volume,
+            apex.bgm_shuffle,
+            self.app.wall_secs().unsigned_abs(),
+        );
+        self.bgm.reload_tracks(&self.root);
         if let Some(emu) = self.emu.as_ref() {
             emu.set_rewind_speed(apex.rewind_speed);
             let mono = crate::audio::MonoMode::parse(&apex.mono_mode)

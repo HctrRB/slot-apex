@@ -33,6 +33,7 @@ struct Host {
     save_dir: CString,
     rumble: Rumble,
     asked_for_rumble: bool,
+    tilt: [f32; 2],
     netpacket: Option<NetpacketCallback>,
     net: Link,
     net_peer: Option<u16>,
@@ -73,6 +74,24 @@ unsafe extern "C" fn log_noop(_level: c_uint, _fmt: *const c_char) {}
 
 unsafe extern "C" fn set_rumble_state(port: c_uint, effect: c_uint, strength: u16) -> bool {
     with_host(|h| h.rumble.set(port, effect, strength)).unwrap_or(false)
+}
+
+unsafe extern "C" fn set_sensor_state(_port: c_uint, _action: c_uint, _rate: c_uint) -> bool {
+    true
+}
+
+unsafe extern "C" fn get_sensor_input(_port: c_uint, id: c_uint) -> f32 {
+    let [tx, ty] = with_host(|h| h.tilt).unwrap_or([0.0, 0.0]);
+    match id {
+        // Libretro standard accelerometer is in m/s^2 (~9.81 = 1g); gyroscope in rad/s.
+        SENSOR_ACCELEROMETER_X => tx * 9.81,
+        SENSOR_ACCELEROMETER_Y => ty * 9.81,
+        SENSOR_ACCELEROMETER_Z => 9.81,
+        SENSOR_GYROSCOPE_Z => -tx * 4.5,
+        SENSOR_GYROSCOPE_X => ty * 4.5,
+        SENSOR_GYROSCOPE_Y => 0.0,
+        _ => 0.0,
+    }
 }
 
 unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
@@ -207,6 +226,15 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                 (*(data as *mut RumbleInterface)).set_rumble_state = set_rumble_state;
             })
             .is_some()
+        }
+        GET_SENSOR_INTERFACE => {
+            if data.is_null() {
+                return false;
+            }
+            let out = &mut *(data as *mut SensorInterface);
+            out.set_sensor_state = set_sensor_state;
+            out.get_sensor_input = get_sensor_input;
+            true
         }
         GET_LOG_INTERFACE => {
             if data.is_null() {
@@ -519,6 +547,7 @@ impl LibretroCore {
             save_dir: cdir(save_dir)?,
             rumble: Rumble::default(),
             asked_for_rumble: false,
+            tilt: [0.0, 0.0],
             netpacket: None,
             net: Link::default(),
             net_peer: None,
@@ -752,6 +781,10 @@ impl RetroCore for LibretroCore {
         unsafe { report_audio_status(skip) };
     }
 
+    fn set_tilt(&mut self, x: f32, y: f32) {
+        self.host.tilt = [x.clamp(-1.0, 1.0), y.clamp(-1.0, 1.0)];
+    }
+
     fn video_xrgb8888(&self) -> &[u8] {
         &self.host.video
     }
@@ -880,6 +913,7 @@ mod tests {
             save_dir: CString::new(".").unwrap(),
             rumble: Rumble::default(),
             asked_for_rumble: false,
+            tilt: [0.0, 0.0],
             netpacket: None,
             net: Link::default(),
             net_peer: None,

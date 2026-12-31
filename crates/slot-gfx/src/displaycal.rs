@@ -8,9 +8,26 @@ use std::os::fd::AsRawFd;
 
 const SET_GAMMA_TABLE: c_ulong = 0x10b;
 const ENABLE_GAMMA: c_ulong = 0x10c;
+const DISABLE_GAMMA: c_ulong = 0x10d;
 
 extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+}
+
+/// Enables or disables the hardware panel gamma LUT (`neutral`/`warm`/`vivid` vs `off`).
+pub fn apply_profile(profile: &str) -> io::Result<()> {
+    if profile == "off" {
+        let disp = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/disp")?;
+        let args = [0 as c_ulong; 4];
+        if unsafe { ioctl(disp.as_raw_fd(), DISABLE_GAMMA, args.as_ptr()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        return Ok(());
+    }
+    apply_device()
 }
 
 // BASEOS_TARGET names the exact hardware; BASEOS_DEVICE is only the frontend family.

@@ -91,6 +91,7 @@ struct Shared {
     input: AtomicU16,
     touch: AtomicU32,
     lid: AtomicBool,
+    tilt_xy: AtomicU32,
     speed: AtomicU8,
     observed: AtomicU8,
     state: AtomicU8,
@@ -178,6 +179,7 @@ impl EmuHandle {
             input: AtomicU16::new(0),
             touch: AtomicU32::new(NO_TOUCH),
             lid: AtomicBool::new(false),
+            tilt_xy: AtomicU32::new(0),
             speed: AtomicU8::new(Speed::Paused as u8),
             observed: AtomicU8::new(Speed::Paused as u8),
             state: AtomicU8::new(CoreState::Loading as u8),
@@ -369,6 +371,13 @@ impl EmuHandle {
 
     pub fn set_lid(&self, shut: bool) {
         self.shared.lid.store(shut, Ordering::Relaxed);
+    }
+
+    pub fn set_tilt(&self, x: f32, y: f32) {
+        let qx = (x.clamp(-1.0, 1.0) * 1000.0).round() as i16;
+        let qy = (y.clamp(-1.0, 1.0) * 1000.0).round() as i16;
+        let packed = ((qx as u16 as u32) << 16) | (qy as u16 as u32);
+        self.shared.tilt_xy.store(packed, Ordering::Relaxed);
     }
 
     pub fn input(&self) -> ButtonMask {
@@ -840,6 +849,10 @@ impl Worker {
             let input = ButtonMask(self.shared.input.load(Ordering::Relaxed));
             core.set_touch(unpack_touch(self.shared.touch.load(Ordering::Relaxed)));
             core.set_lid(self.shared.lid.load(Ordering::Relaxed));
+            let packed_tilt = self.shared.tilt_xy.load(Ordering::Relaxed);
+            let tx = ((packed_tilt >> 16) as u16 as i16) as f32 / 1000.0;
+            let ty = (packed_tilt as u16 as i16) as f32 / 1000.0;
+            core.set_tilt(tx, ty);
             crate::latency::emu_frame(input.0);
             let mut span = 1u32;
             let ceiling = match speed {

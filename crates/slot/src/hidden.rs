@@ -2,10 +2,17 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use slot_store::Platform;
 
 pub const HIDDEN_FILE: &str = "Config/hidden.txt";
+
+static HIDDEN_GEN: AtomicU64 = AtomicU64::new(1);
+
+pub fn generation() -> u64 {
+    HIDDEN_GEN.load(Ordering::Relaxed)
+}
 
 pub fn path(root: &Path) -> PathBuf {
     root.join(HIDDEN_FILE)
@@ -36,7 +43,11 @@ pub fn save(root: &Path, set: &BTreeSet<String>) -> std::io::Result<()> {
         text.push_str(item);
         text.push('\n');
     }
-    slot_store::atomic_write(&p, text.as_bytes())
+    let res = slot_store::atomic_write(&p, text.as_bytes());
+    if res.is_ok() {
+        HIDDEN_GEN.fetch_add(1, Ordering::Relaxed);
+    }
+    res
 }
 
 pub fn toggle(root: &Path, platform: Platform, rom_name: &str) -> bool {

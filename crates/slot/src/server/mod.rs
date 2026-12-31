@@ -48,6 +48,7 @@ pub fn route(root: &Path, req: Request) -> Reply {
         Some("save-backups") => apex::save_backups(root, req),
         Some("patches") => apex::patches(root, req),
         Some("bluetooth") => apex::bluetooth(root, req),
+        Some("hidden") => apex::hidden_games(root, req),
         Some(name) if files::folder(name).is_some() => files::resource(root, req),
         _ => Reply::error(404, "not found"),
     }

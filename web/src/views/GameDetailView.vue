@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { uploadGameArt, fetchGameArt, deleteGameArt, deleteGame, getGame, renameGame, StaleListError, type GameDetail } from '@/api/client'
+import { toggleHiddenGame } from '@/api/apex'
 import { platformName, platformRoute } from '@/api/platforms'
 import { cartAspect } from '@/lib/coverMode'
 import { useCartImage } from '@/composables/useCartImage'
@@ -14,7 +15,7 @@ import Dropdown from '@/components/ui/Dropdown.vue'
 import type { DropdownItem } from '@/components/ui/Dropdown.vue'
 import RenameDialog from '@/components/file/RenameDialog.vue'
 import Breadcrumbs, { type Crumb } from '@/components/layout/Breadcrumbs.vue'
-import { ImagePlus, ImageOff, Trash2, Pencil, CloudDownload } from 'lucide-vue-next'
+import { ImagePlus, ImageOff, Trash2, Pencil, CloudDownload, Eye, EyeOff } from 'lucide-vue-next'
 import RomTab from '@/components/game/RomTab.vue'
 import SavesTab from '@/components/game/SavesTab.vue'
 import StatesTab from '@/components/game/StatesTab.vue'
@@ -145,9 +146,25 @@ async function confirmDelete() {
   }
 }
 
+async function onToggleHidden() {
+  if (!game.value) return
+  try {
+    const nowHidden = await toggleHiddenGame(props.tag, game.value.rom)
+    await reloadRow()
+    toast(nowHidden ? 'Hidden on console shelf' : 'Visible on console shelf')
+  } catch {
+    toast('Could not update visibility')
+  }
+}
+
 const actionItems = computed<DropdownItem[]>(() => {
   const items: DropdownItem[] = [
     { label: t('common.rename'), icon: Pencil, onSelect: () => { showRename.value = true } },
+    {
+      label: game.value?.hidden ? 'Show on Shelf' : 'Hide on Shelf',
+      icon: game.value?.hidden ? Eye : EyeOff,
+      onSelect: onToggleHidden,
+    },
   ]
   items.push(
     { label: t('game.fetchLabel'), icon: CloudDownload, onSelect: onFetchArt },
@@ -212,7 +229,15 @@ onMounted(loadGame)
             </div>
             <div class="min-w-0 pb-1">
               <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-white break-words">{{ game.displayName }}</h1>
-              <div class="text-sm text-white/75 mt-1.5">{{ game.platformDisplayName }}</div>
+              <div class="flex items-center gap-2 text-sm text-white/75 mt-1.5">
+                <span>{{ game.platformDisplayName }}</span>
+                <span
+                  v-if="game.hidden"
+                  class="rounded-full bg-amber-500/25 px-2 py-0.5 text-xs font-semibold text-amber-200"
+                >
+                  Hidden on shelf
+                </span>
+              </div>
             </div>
           </div>
         </div>

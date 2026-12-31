@@ -784,6 +784,10 @@ pub struct App {
     quick_palette_faces: Option<[(TexId, u32, u32); 2]>,
     quick_bezel_faces: [Option<[(TexId, u32, u32); 2]>; 3],
     quick_overlay_faces: [Option<[(TexId, u32, u32); 2]>; 4],
+    quick_shader_faces: [Option<[(TexId, u32, u32); 2]>; 4],
+    custom_shaders: Vec<String>,
+    shader_gen: u64,
+    hidden_gen: u64,
     overlay_cache: std::sync::Mutex<Vec<OverlayScan>>,
     game_bezel: Option<TexId>,
     bezel_column: Vec<u8>,
@@ -974,6 +978,35 @@ pub struct FaceWant {
 fn retain_headers(carts: &[Cart]) {
     let roms: Vec<std::path::PathBuf> = carts.iter().map(|c| c.rom.clone()).collect();
     slot_store::header_index::retain(&roms);
+}
+
+fn filter_hidden_carts(
+    root: &Path,
+    carts: Vec<Cart>,
+    show_hidden: bool,
+    keep_seated: Option<(Option<Platform>, &str)>,
+) -> Vec<Cart> {
+    if show_hidden {
+        return carts;
+    }
+    let hidden = crate::hidden::load(root);
+    if hidden.is_empty() {
+        return carts;
+    }
+    carts
+        .into_iter()
+        .filter(|c| {
+            if let Some((plat, stem)) = keep_seated {
+                if c.stem == stem && plat.is_none_or(|p| p == c.platform) {
+                    return true;
+                }
+            }
+            let Some(rom_name) = c.rom.file_name().and_then(|n| n.to_str()) else {
+                return true;
+            };
+            !hidden.contains(&crate::hidden::entry_key(c.platform, rom_name))
+        })
+        .collect()
 }
 
 fn shelves_of(carts: Vec<Cart>, collections: usize) -> Vec<(Rack, Shelf)> {
@@ -1338,6 +1371,10 @@ impl App {
             quick_palette_faces: None,
             quick_bezel_faces: [None, None, None],
             quick_overlay_faces: [None; 4],
+            quick_shader_faces: [None; 4],
+            custom_shaders: Vec::new(),
+            shader_gen: 0,
+            hidden_gen: 0,
             overlay_cache: std::sync::Mutex::new(Vec::new()),
             game_bezel: None,
             bezel_column: Vec::new(),
@@ -1414,14 +1451,31 @@ impl App {
         crate::server::sweep_names(root);
         slot_store::header_index::load(root);
         crate::boot_time::mark("root");
-        let carts = scan(root).unwrap_or_default();
+        let slot_state = read_slot_state(root);
+        let mut apex_cache = slot_store::ApexStateCache::new();
+        let apex_snapshot = apex_cache.get(root).clone();
+        let hidden_gen = crate::hidden::generation();
+        let keep_seated = slot_state
+            .cart
+            .as_deref()
+            .map(|stem| (slot_state.cart_platform, stem));
+        let carts = filter_hidden_carts(
+            root,
+            scan(root).unwrap_or_default(),
+            apex_snapshot.show_hidden,
+            keep_seated,
+        );
         retain_headers(&carts);
         crate::boot_time::mark("scan");
         let mut app = App::new(carts);
         app.root = Some(root.to_path_buf());
         app.loading = loading;
-        app.state = read_slot_state(root);
-        app.apex_snapshot = app.apex_cache.get(root).clone();
+        app.state = slot_state;
+        app.apex_cache = apex_cache;
+        app.apex_snapshot = apex_snapshot;
+        app.hidden_gen = hidden_gen;
+        app.shader_gen = crate::shader_file::generation();
+        app.custom_shaders = crate::shader_file::list_supported(root);
         let turbo_off = slot_store::legacy_turbo_off(root);
         app.give_wallpapers(root);
         tell_libc_the_zone(app.state.zone);
@@ -2716,6 +2770,7 @@ impl App {
 
     pub fn wall_secs(&self) -> i64 {
         self.state.zone.local(self.utc_secs())
+            + i64::from(self.apex_snapshot.rtc_offset_hours) * 3600
     }
 
     pub fn clock_24h(&self) -> bool {
@@ -3556,6 +3611,127 @@ impl App {
         self.quick_overlay_faces[overlay_slot(platform)] = Some([dim, lit]);
     }
 
+    pub fn custom_shader_for(&self, platform: Platform) -> Option<&str> {
+        #[cfg(feature = "nds")]
+        if platform == Platform::Nds {
+            return None;
+        }
+        let picked = match platform {
+            Platform::Gba | Platform::Gbav => self.state.custom_shader_gba.as_deref(),
+            Platform::Gb => self.state.custom_shader_gb.as_deref(),
+            Platform::Gbc => self.state.custom_shader_gbc.as_deref(),
+            #[cfg(feature = "nds")]
+            Platform::Nds => None,
+        };
+        if let Some(name) = picked {
+            if self.custom_shaders.iter().any(|s| s == name) {
+                return Some(name);
+            }
+        }
+        let from_apex = self.apex_snapshot.custom_shader.as_str();
+        if !from_apex.is_empty() && self.custom_shaders.iter().any(|s| s == from_apex) {
+            return Some(from_apex);
+        }
+        None
+    }
+
+    pub fn active_custom_shader(&self) -> Option<&str> {
+        self.custom_shader_for(self.playing_platform())
+    }
+
+    pub fn custom_shader_label(&self, platform: Platform) -> Option<String> {
+        self.custom_shader_for(platform)
+            .map(crate::shader_file::display_label)
+    }
+
+    pub fn set_quick_shader_faces(
+        &mut self,
+        platform: Platform,
+        faces: Option<[(TexId, u32, u32); 2]>,
+    ) {
+        self.quick_shader_faces[overlay_slot(platform)] = faces;
+    }
+
+    fn custom_shader_slot_mut(&mut self, platform: Platform) -> &mut Option<String> {
+        match platform {
+            Platform::Gba | Platform::Gbav => &mut self.state.custom_shader_gba,
+            Platform::Gb => &mut self.state.custom_shader_gb,
+            Platform::Gbc => &mut self.state.custom_shader_gbc,
+            #[cfg(feature = "nds")]
+            Platform::Nds => &mut self.state.custom_shader_gba,
+        }
+    }
+
+    fn cycle_shader(&mut self, platform: Platform, right: bool) -> (Option<String>, Shader) {
+        let gba_shaders = self.gba_shaders();
+        let builtins: &[Shader] = match platform {
+            Platform::Gba | Platform::Gbav => gba_shaders,
+            #[cfg(feature = "nds")]
+            Platform::Nds => gba_shaders,
+            Platform::Gb | Platform::Gbc => &Shader::GB[..],
+        };
+        enum Entry<'a> {
+            BuiltIn(Shader),
+            Custom(&'a str),
+        }
+        let mut choices: Vec<Entry<'_>> = builtins.iter().copied().map(Entry::BuiltIn).collect();
+        for name in &self.custom_shaders {
+            choices.push(Entry::Custom(name.as_str()));
+        }
+        let current_custom = self.custom_shader_for(platform).map(str::to_owned);
+        let current_builtin = match platform {
+            Platform::Gba | Platform::Gbav => self.gba_shader(),
+            #[cfg(feature = "nds")]
+            Platform::Nds => self.gba_shader(),
+            Platform::Gb => self.state.shader_gb,
+            Platform::Gbc => self.state.shader_gbc,
+        };
+        let at = match current_custom.as_deref() {
+            Some(name) => choices
+                .iter()
+                .position(|e| matches!(e, Entry::Custom(n) if *n == name))
+                .unwrap_or(0),
+            None => choices
+                .iter()
+                .position(|e| matches!(e, Entry::BuiltIn(s) if *s == current_builtin))
+                .unwrap_or(0),
+        };
+        let n = choices.len();
+        let next = if right {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        };
+        let result = match choices[next] {
+            Entry::BuiltIn(s) => (None, s),
+            Entry::Custom(name) => (Some(name.to_owned()), current_builtin),
+        };
+        match &result.0 {
+            Some(name) => {
+                *self.custom_shader_slot_mut(platform) = Some(name.clone());
+            }
+            None => {
+                *self.custom_shader_slot_mut(platform) = None;
+                match platform {
+                    Platform::Gba | Platform::Gbav => self.state.shader_gba = result.1,
+                    #[cfg(feature = "nds")]
+                    Platform::Nds => self.state.shader_gba = result.1,
+                    Platform::Gb => self.state.shader_gb = result.1,
+                    Platform::Gbc => self.state.shader_gbc = result.1,
+                }
+                if let Some(root) = self.root.clone() {
+                    let mut apex = slot_store::read_apex_state(&root);
+                    if !apex.custom_shader.is_empty() {
+                        apex.custom_shader.clear();
+                        let _ = slot_store::write_apex_state(&root, &apex);
+                        self.apex_snapshot = apex;
+                    }
+                }
+            }
+        }
+        result
+    }
+
     fn cycle_bezel(&mut self, platform: Platform, right: bool) {
         let choices = self.bezel_choices(platform);
         let key = self.resolved_bezel(platform).key();
@@ -4143,7 +4319,12 @@ impl App {
             return None;
         }
         let shelf = self.shelf();
-        shelf.carts.get(shelf.index).map(slot_ui::label_text)
+        let cart = shelf.carts.get(shelf.index)?;
+        Some(if self.apex_snapshot.clean_titles {
+            crate::clean_title::clean_title(&cart.stem)
+        } else {
+            slot_ui::label_text(cart)
+        })
     }
 
     pub fn set_shelf_title_face(&mut self, face: TexId, w: u32) {
@@ -5279,6 +5460,9 @@ impl App {
     }
 
     pub fn authentic(&self, platform: Platform) -> bool {
+        if self.custom_shader_for(platform).is_some() {
+            return false;
+        }
         let shader = match platform {
             #[cfg(feature = "nds")]
             Platform::Nds => return false,
@@ -7021,7 +7205,28 @@ impl App {
 
     pub fn set_apex_snapshot(&mut self, state: slot_store::ApexState) {
         let led_changed = self.apex_snapshot.led_mode != state.led_mode;
+        let shader_gen = crate::shader_file::generation();
+        let shaders_changed = self.shader_gen != shader_gen
+            || self.apex_snapshot.custom_shader != state.custom_shader;
+        let hidden_gen = crate::hidden::generation();
+        let shelf_visual_changed = self.apex_snapshot.show_hidden != state.show_hidden
+            || self.apex_snapshot.cart_wear != state.cart_wear
+            || self.hidden_gen != hidden_gen;
         self.apex_snapshot = state;
+        self.hidden_gen = hidden_gen;
+        if shaders_changed {
+            self.shader_gen = shader_gen;
+            if let Some(root) = self.root.as_deref() {
+                self.custom_shaders = crate::shader_file::list_supported(root);
+            }
+        }
+        if shelf_visual_changed && self.seated().is_none() {
+            if let Some(root) = self.root.clone() {
+                if let Ok(carts) = scan(&root) {
+                    self.adopt_rescan(carts);
+                }
+            }
+        }
         if led_changed {
             self.last_led = None;
             let led = self.led_state();
@@ -7043,18 +7248,18 @@ impl App {
             }
             QuickRow::ApexHud => s.show_hud = !s.show_hud,
             QuickRow::ApexSpeakerEq => {
-                let eqs = ["clarity", "warm", "flat"];
-                let idx = eqs.iter().position(|&v| v == s.speaker_eq).unwrap_or(0);
-                s.speaker_eq = eqs[if right { (idx + 1) % 3 } else { (idx + 2) % 3 }].to_string();
+                s.speaker_eq = crate::audio::SpeakerEq::parse(&s.speaker_eq)
+                    .unwrap_or(crate::audio::SpeakerEq::Clarity)
+                    .step(right)
+                    .key()
+                    .to_string();
             }
             QuickRow::ApexVolumeBoost => {
-                let boosts = ["0db", "3db", "6db"];
-                let idx = boosts
-                    .iter()
-                    .position(|&v| v == s.volume_boost)
-                    .unwrap_or(0);
-                s.volume_boost =
-                    boosts[if right { (idx + 1) % 3 } else { (idx + 2) % 3 }].to_string();
+                s.volume_boost = crate::audio::VolumeBoost::parse(&s.volume_boost)
+                    .unwrap_or_default()
+                    .step(right)
+                    .key()
+                    .to_string();
             }
             QuickRow::ApexLed => s.led_mode = s.led_mode.step(right),
             QuickRow::ApexLanguage => {
@@ -7593,7 +7798,17 @@ impl App {
             self.persist();
             return;
         }
-        let gba_shaders = self.gba_shaders();
+        if let QuickRow::GbaShader | QuickRow::GbShader | QuickRow::GbcShader = row {
+            let platform = match row {
+                QuickRow::GbaShader => Platform::Gba,
+                QuickRow::GbShader => Platform::Gb,
+                _ => Platform::Gbc,
+            };
+            self.cycle_shader(platform, right);
+            self.core_options_pending();
+            self.persist();
+            return;
+        }
         let s = &mut self.state;
         match row {
             QuickRow::FastForward => {
@@ -7616,30 +7831,7 @@ impl App {
                 s.colour_correction_gbc = !s.colour_correction_gbc;
                 self.colour_pending = Some(self.colour_correction());
             }
-            QuickRow::GbaShader => {
-                let to = s.shader_gba.step(gba_shaders, right);
-                if to == s.shader_gba {
-                    return;
-                }
-                s.shader_gba = to;
-                self.core_options_pending();
-            }
-            QuickRow::GbShader => {
-                let to = s.shader_gb.step(&Shader::GB, right);
-                if to == s.shader_gb {
-                    return;
-                }
-                s.shader_gb = to;
-                self.core_options_pending();
-            }
-            QuickRow::GbcShader => {
-                let to = s.shader_gbc.step(&Shader::GB, right);
-                if to == s.shader_gbc {
-                    return;
-                }
-                s.shader_gbc = to;
-                self.core_options_pending();
-            }
+            QuickRow::GbaShader | QuickRow::GbShader | QuickRow::GbcShader => unreachable!(),
             QuickRow::GbaReflection => s.reflection_gba = !s.reflection_gba,
             QuickRow::GbReflection => s.reflection_gb = !s.reflection_gb,
             QuickRow::GbcReflection => s.reflection_gbc = !s.reflection_gbc,
@@ -7812,27 +8004,22 @@ impl App {
         if !matches!(self.phase, Phase::Inserting { .. } | Phase::Playing { .. }) {
             return;
         }
-        let gba_shaders = self.gba_shaders();
-        let (shader, choices) = match self.playing_platform() {
-            Platform::Gba | Platform::Gbav => (&mut self.state.shader_gba, gba_shaders),
-            #[cfg(feature = "nds")]
-            Platform::Nds => (&mut self.state.shader_gba, gba_shaders),
-            Platform::Gb => (&mut self.state.shader_gb, &Shader::GB[..]),
-            Platform::Gbc => (&mut self.state.shader_gbc, &Shader::GB[..]),
-        };
-        *shader = shader.step(choices, right);
-        let said = match *shader {
-            Shader::Off => Toast::ShaderOff,
-            Shader::Lcd3x => Toast::ShaderLcd3x,
-            Shader::Grid => Toast::ShaderGrid,
-            Shader::Dot => Toast::ShaderDot,
-            Shader::Simpletex => Toast::ShaderSimpletex,
-            Shader::Shimmerless => Toast::ShaderShimmerless,
-            Shader::Authentic => Toast::ShaderAuthentic,
-        };
+        let platform = self.playing_platform();
+        let (custom, shader) = self.cycle_shader(platform, right);
         self.core_options_pending();
         self.persist();
-        self.hud.toast(said, self.now());
+        if custom.is_none() {
+            let said = match shader {
+                Shader::Off => Toast::ShaderOff,
+                Shader::Lcd3x => Toast::ShaderLcd3x,
+                Shader::Grid => Toast::ShaderGrid,
+                Shader::Dot => Toast::ShaderDot,
+                Shader::Simpletex => Toast::ShaderSimpletex,
+                Shader::Shimmerless => Toast::ShaderShimmerless,
+                Shader::Authentic => Toast::ShaderAuthentic,
+            };
+            self.hud.toast(said, self.now());
+        }
     }
 
     fn adjust(&mut self, action: Action) -> bool {
@@ -9324,6 +9511,10 @@ impl App {
                     gb_overlay: self.quick_overlay_faces[overlay_slot(Platform::Gb)],
                     gbc_overlay: self.quick_overlay_faces[overlay_slot(Platform::Gbc)],
                     overlay: None,
+                    gba_shader: self.quick_shader_faces[overlay_slot(Platform::Gba)],
+                    gb_shader: self.quick_shader_faces[overlay_slot(Platform::Gb)],
+                    gbc_shader: self.quick_shader_faces[overlay_slot(Platform::Gbc)],
+                    shader: None,
                     over_game: false,
                     footer_top: self.canvas().h,
                     canvas: self.canvas(),
@@ -9579,6 +9770,10 @@ impl App {
                     gb_overlay: None,
                     gbc_overlay: None,
                     overlay: self.quick_overlay_faces[overlay_slot(self.playing_platform())],
+                    gba_shader: None,
+                    gb_shader: None,
+                    gbc_shader: None,
+                    shader: self.quick_shader_faces[overlay_slot(self.playing_platform())],
                     faces: self.quick_menu_faces.as_ref(),
                     ground: None,
                     palette: self.quick_palette_faces,
@@ -14503,6 +14698,21 @@ impl App {
     }
 
     fn adopt_rescan(&mut self, carts: Vec<Cart>) {
+        let carts = match self.root.as_deref() {
+            Some(root) => {
+                let keep = self
+                    .seated()
+                    .map(|s| (self.seated_platform, s))
+                    .or_else(|| {
+                        self.state
+                            .cart
+                            .as_deref()
+                            .map(|s| (self.state.cart_platform, s))
+                    });
+                filter_hidden_carts(root, carts, self.apex_snapshot.show_hidden, keep)
+            }
+            None => carts,
+        };
         retain_headers(&carts);
         if let Some(root) = self.root.clone() {
             self.gifts.retain_games(&root, &carts);
@@ -14544,6 +14754,11 @@ impl App {
         self.shelf_named = None;
         self.name_pending = true;
         self.core_stale = true;
+        if let Some(root) = self.root.as_deref() {
+            self.shader_gen = crate::shader_file::generation();
+            self.hidden_gen = crate::hidden::generation();
+            self.custom_shaders = crate::shader_file::list_supported(root);
+        }
         self.rescanned = true;
     }
 

@@ -111,6 +111,144 @@ pub fn apply_fade(samples: &mut [i16], gain: f32) {
     }
 }
 
+/// Streaming ambient BGM controller for `Session` — zero CPU/allocations when disabled or playing a game.
+pub struct BgmPlayer {
+    enabled: bool,
+    volume: u8,
+    shuffle: bool,
+    tracks: Vec<PathBuf>,
+    track_idx: usize,
+    samples: Vec<i16>,
+    cursor: usize,
+    buf: Vec<i16>,
+}
+
+impl Default for BgmPlayer {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            volume: 45,
+            shuffle: true,
+            tracks: Vec::new(),
+            track_idx: 0,
+            samples: Vec::new(),
+            cursor: 0,
+            buf: Vec::new(),
+        }
+    }
+}
+
+impl BgmPlayer {
+    pub fn configure(&mut self, root: &Path, enabled: bool, volume: u8, shuffle: bool, seed: u64) {
+        let vol_changed = self.volume != volume;
+        let newly_enabled = enabled && !self.enabled;
+        self.enabled = enabled;
+        self.volume = volume;
+        self.shuffle = shuffle;
+        if !enabled {
+            self.samples.clear();
+            self.tracks.clear();
+            self.cursor = 0;
+            return;
+        }
+        if newly_enabled || self.tracks.is_empty() || vol_changed {
+            self.tracks = list_tracks(root);
+            if self.tracks.is_empty() {
+                self.samples.clear();
+                return;
+            }
+            if newly_enabled && shuffle && self.tracks.len() > 1 {
+                self.track_idx = (seed as usize) % self.tracks.len();
+            } else if self.track_idx >= self.tracks.len() {
+                self.track_idx = 0;
+            }
+            self.load_current();
+        }
+    }
+
+    pub fn reload_tracks(&mut self, root: &Path) {
+        if !self.enabled {
+            return;
+        }
+        let fresh = list_tracks(root);
+        if fresh != self.tracks {
+            self.tracks = fresh;
+            self.track_idx = 0;
+            self.load_current();
+        }
+    }
+
+    fn load_current(&mut self) {
+        self.samples.clear();
+        self.cursor = 0;
+        let n = self.tracks.len();
+        for _ in 0..n {
+            let path = &self.tracks[self.track_idx % n];
+            if let Ok(wav) = load_wav(path, self.volume) {
+                if !wav.samples_stereo_48k.is_empty() {
+                    self.samples = wav.samples_stereo_48k;
+                    return;
+                }
+            }
+            self.track_idx = (self.track_idx + 1) % n;
+        }
+    }
+
+    fn advance_track(&mut self, seed: u64) {
+        let n = self.tracks.len();
+        if n <= 1 {
+            self.cursor = 0;
+            return;
+        }
+        if self.shuffle {
+            let step = 1 + ((seed as usize) % (n - 1));
+            self.track_idx = (self.track_idx + step) % n;
+        } else {
+            self.track_idx = (self.track_idx + 1) % n;
+        }
+        self.load_current();
+    }
+
+    /// Streams at most ~60 ms ahead into `ring` while active on the Shelf.
+    pub fn pump(&mut self, ring: &crate::audio::Ring, active: bool, sys_vol: u8, seed: u64) {
+        if !self.enabled || !active || self.samples.is_empty() {
+            return;
+        }
+        let rate = ring.sample_rate();
+        if rate == 0 || ring.muted() || sys_vol == 0 {
+            return;
+        }
+        // Keep ~40-60 ms buffered (never overfill so game launch cuts cleanly).
+        let low_water_frames = (rate as usize) / 16; // ~62.5 ms (3000 frames @ 48 kHz)
+        let queued = ring.queued_frames();
+        if queued >= low_water_frames {
+            return;
+        }
+        let need_samples = (low_water_frames - queued) * 2;
+        self.buf.clear();
+        let mut rem = need_samples;
+        while rem > 0 && !self.samples.is_empty() {
+            let avail = self.samples.len().saturating_sub(self.cursor);
+            if avail == 0 {
+                self.advance_track(seed);
+                if self.samples.is_empty() {
+                    break;
+                }
+                continue;
+            }
+            let take = rem.min(avail);
+            self.buf
+                .extend_from_slice(&self.samples[self.cursor..self.cursor + take]);
+            self.cursor += take;
+            rem -= take;
+        }
+        if !self.buf.is_empty() {
+            crate::audio::volume::apply(&mut self.buf, sys_vol);
+            ring.push(&self.buf);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

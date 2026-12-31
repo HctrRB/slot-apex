@@ -214,6 +214,10 @@ impl Drop for CartFaces {
 
 fn work(queue: &Shared, outbox: &Sender<Built>, root: &Path) {
     let (lock, wake) = &**queue;
+    let mut apex_cache = slot_store::ApexStateCache::new();
+    let mut play_log = crate::playtime::PlayLog::default();
+    let mut play_log_mtime: Option<std::time::SystemTime> = None;
+    let play_log_path = crate::playtime::PlayLog::path(root);
     loop {
         let (key, cart) = {
             let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -228,10 +232,75 @@ fn work(queue: &Shared, outbox: &Sender<Built>, root: &Path) {
             }
         };
         slot_store::header_index::verify(&cart.rom);
-        let face = cart_face_with(&cart, label_art(root, &cart));
+        let mut face = cart_face_with(&cart, label_art(root, &cart));
+        if apex_cache.get(root).cart_wear {
+            let mtime = std::fs::metadata(&play_log_path)
+                .and_then(|m| m.modified())
+                .ok();
+            if mtime != play_log_mtime {
+                play_log = crate::playtime::PlayLog::load(root);
+                play_log_mtime = mtime;
+            }
+            let stage = crate::playtime::wear_stage(play_log.total_secs(cart.platform, &cart.stem));
+            if stage > 0 {
+                apply_cart_wear(&mut face, &cart.stem, stage);
+            }
+        }
         let interior = shows_interior(&cart).then(|| cart_interior(&cart));
         if outbox.send((key, face, interior)).is_err() {
             return;
+        }
+    }
+}
+
+/// Applies a subtle, deterministic physical wear patina along the cartridge top grip and edges
+/// proportional to `stage` (`1..=3`). Runs exclusively on background `slot-carts` workers.
+fn apply_cart_wear(face: &mut CartFace, stem: &str, stage: u8) {
+    if stage == 0 || face.w == 0 || face.h == 0 {
+        return;
+    }
+    let seed = stem.bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    let strength: i32 = match stage {
+        1 => 7,
+        2 => 13,
+        _ => 19,
+    };
+    let (w, h) = (face.w, face.h);
+    let top_band = (h / 7).max(6);
+    let edge_band = (w / 18).max(4);
+    for y in 0..h {
+        let in_top = y < top_band;
+        for x in 0..w {
+            let in_edge = x < edge_band || x + edge_band >= w;
+            if !in_top && !in_edge {
+                continue;
+            }
+            let idx = ((y * w + x) * 4) as usize;
+            if face.rgba[idx + 3] < 48 {
+                continue;
+            }
+            // Deterministic pixel hash for fine micro-scuffs and pocket-rubbed edge sheen.
+            let mut n = seed ^ (x.wrapping_mul(0x27d4_eb2d)) ^ (y.wrapping_mul(0x1656_67b1));
+            n = (n ^ (n >> 15)).wrapping_mul(0x2c1b_3c6d);
+            n ^= n >> 12;
+            let pick = n & 0xff;
+            if pick > 42 + u32::from(stage) * 14 {
+                continue;
+            }
+            let edge_fade = if in_top {
+                (top_band - y) as i32 * 16 / top_band as i32
+            } else {
+                let d = x.min(w - 1 - x);
+                (edge_band - d) as i32 * 14 / edge_band as i32
+            };
+            let delta = (strength * edge_fade) / 16;
+            let scuff = if (n >> 8) & 1 == 0 { delta } else { -delta / 2 };
+            // Slight warm ivory tint on well-loved cartridges.
+            face.rgba[idx] = (i32::from(face.rgba[idx]) + scuff + 2).clamp(0, 255) as u8;
+            face.rgba[idx + 1] = (i32::from(face.rgba[idx + 1]) + scuff + 1).clamp(0, 255) as u8;
+            face.rgba[idx + 2] = (i32::from(face.rgba[idx + 2]) + scuff - 1).clamp(0, 255) as u8;
         }
     }
 }
@@ -369,5 +438,24 @@ mod tests {
         assert!(faces.building.start(gone, &cart));
         assert!(!faces.building.start(gone, &self::cart("Other")));
         assert_eq!(faces.settle(&app, gone), Settled::Gone);
+    }
+
+    #[test]
+    fn cart_wear_patina_modifies_opaque_edges_deterministically() {
+        let mut a = CartFace {
+            w: 32,
+            h: 32,
+            rgba: vec![160; 32 * 32 * 4],
+        };
+        let mut b = CartFace {
+            w: 32,
+            h: 32,
+            rgba: a.rgba.clone(),
+        };
+        let clean = a.rgba.clone();
+        apply_cart_wear(&mut a, "Pokemon Emerald", 2);
+        apply_cart_wear(&mut b, "Pokemon Emerald", 2);
+        assert_eq!(a.rgba, b.rgba);
+        assert_ne!(a.rgba, clean);
     }
 }

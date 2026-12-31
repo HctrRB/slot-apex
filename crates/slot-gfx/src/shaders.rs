@@ -81,7 +81,29 @@ uniform vec4 u_lcd;
 uniform vec4 u_ink;
 uniform vec3 u_glass;
 uniform vec2 u_sheen;
+uniform float u_cc;
 varying vec2 v_uv;
+vec3 apply_cc(vec3 c, float mode) {
+    if (mode < 0.5) {
+        return c;
+    } else if (mode < 1.5) {
+        vec3 lin = pow(max(c, vec3(0.0)), vec3(2.45));
+        vec3 out_lin = vec3(
+            0.84 * lin.r + 0.14 * lin.g + 0.02 * lin.b,
+            0.09 * lin.r + 0.78 * lin.g + 0.13 * lin.b,
+            0.04 * lin.r + 0.16 * lin.g + 0.80 * lin.b
+        );
+        return pow(clamp(out_lin, 0.0, 1.0), vec3(1.0 / 2.2));
+    } else {
+        vec3 lin = pow(max(c, vec3(0.0)), vec3(2.35));
+        vec3 out_lin = vec3(
+            0.86 * lin.r + 0.12 * lin.g + 0.02 * lin.b,
+            0.10 * lin.r + 0.76 * lin.g + 0.14 * lin.b,
+            0.02 * lin.r + 0.14 * lin.g + 0.84 * lin.b
+        );
+        return pow(clamp(out_lin, 0.0, 1.0), vec3(1.0 / 2.2));
+    }
+}
 const vec3 offsets = vec3(3.141592654) * vec3(1.0 / 2.0, 1.0 / 2.0 - 2.0 / 3.0, 1.0 / 2.0 - 4.0 / 3.0);
 const vec3 luma_coeff = vec3(0.2126, 0.7152, 0.0722);
 vec2 grid_band(vec2 x) {
@@ -169,10 +191,10 @@ void main() {
             lin = mix(lin, u_dark, max(gap.x * u_lcd.z, gap.y * u_lcd.w));
             c = pow(lin, vec3(1.0 / 2.2));
         }
-        // The glass, as dmg-3x's border lays it over the screen: the room's light across the
-        // top right, and the shade of the bezel toward the bottom.
-        float sheen = 0.19 * max(v_uv.x - 0.14 - 0.87 * v_uv.y, 0.0);
-        float shade = max(v_uv.y - 0.55 - 0.05 * v_uv.x, 0.0) * (0.44 - 0.11 * v_uv.x);
+        // The glass, softened for comfortable backlit play: light room sheen across the top
+        // right and a gentle bezel shade toward the bottom.
+        float sheen = 0.13 * max(v_uv.x - 0.14 - 0.87 * v_uv.y, 0.0);
+        float shade = max(v_uv.y - 0.55 - 0.05 * v_uv.x, 0.0) * (0.22 - 0.05 * v_uv.x);
         float glass = sheen * u_sheen.x + shade * u_sheen.y;
         c = mix(c, vec3(1.0), sheen * u_sheen.x) * (1.0 - shade * u_sheen.y);
         if (glass > 0.0) {
@@ -204,7 +226,7 @@ void main() {
         mediump vec3 c01 = texture2D(u_game, vec2(a0.x, a1.y)).rgb;
         mediump vec3 c11 = texture2D(u_game, a1).rgb;
         mediump vec3 lit = (c00 * c00 * wl + c10 * c10 * wr) * wt + (c01 * c01 * wl + c11 * c11 * wr) * wb;
-        c = sqrt(clamp(lit / (4.0 * hp.x * hp.y), 0.0, 1.0));
+        c = apply_cc(sqrt(clamp(lit / (4.0 * hp.x * hp.y), 0.0, 1.0)), u_cc);
     } else if (u_mode > 4.5) {
         vec2 hp = 0.5 * u_uv.zw * u_src / (u_rect.zw * u_fbo);
         vec2 p = uv * u_src;
@@ -216,39 +238,42 @@ void main() {
         vec2 a1 = clamp(b + 0.5, lo, hi) / u_src;
         vec3 top = mix(texture2D(u_game, a0).rgb, texture2D(u_game, vec2(a1.x, a0.y)).rgb, t.x);
         vec3 bottom = mix(texture2D(u_game, vec2(a0.x, a1.y)).rgb, texture2D(u_game, a1).rgb, t.x);
-        c = mix(top, bottom, t.y);
-    } else if (u_mode > 3.5) {
-        c = pow(c, vec3(1.05));
-        vec2 d = abs(f - 0.5);
-        float x2 = max(d.x, d.y);
-        x2 = x2 * x2;
-        float x4 = x2 * x2;
-        float w = 48.0 * (x4 - (8.0 / 3.0) * x4 * x2);
-        w = w * (w + (1.0 - w) * 0.65) * 0.65;
-        float luma = dot(c, luma_coeff);
-        w = w * luma;
-        c = mix(c, vec3(1.0), w);
-        vec3 bg = vec3(texture2D(u_paper, (floor(gl_FragCoord.xy - u_origin) + 0.5) / u_paper_size).r) * c;
-        c = mix(c, bg, dot(c, luma_coeff));
-    } else if (u_mode > 2.5) {
-        float bloom = mix(1.05, 0.95, dot(c, vec3(0.30, 0.59, 0.11)));
-        float mid = dot_weight(f, vec2(0.0), bloom);
-        float sum = 0.0;
-        for (int j = -1; j <= 1; j++) {
-            for (int i = -1; i <= 1; i++) {
-                sum += dot_weight(f, vec2(float(i), float(j)), bloom);
+        c = apply_cc(mix(top, bottom, t.y), u_cc);
+    } else {
+        c = apply_cc(c, u_cc);
+        if (u_mode > 3.5) {
+            c = pow(c, vec3(1.05));
+            vec2 d = abs(f - 0.5);
+            float x2 = max(d.x, d.y);
+            x2 = x2 * x2;
+            float x4 = x2 * x2;
+            float w = 48.0 * (x4 - (8.0 / 3.0) * x4 * x2);
+            w = w * (w + (1.0 - w) * 0.65) * 0.65;
+            float luma = dot(c, luma_coeff);
+            w = w * luma;
+            c = mix(c, vec3(1.0), w);
+            vec3 bg = vec3(texture2D(u_paper, (floor(gl_FragCoord.xy - u_origin) + 0.5) / u_paper_size).r) * c;
+            c = mix(c, bg, dot(c, luma_coeff));
+        } else if (u_mode > 2.5) {
+            float bloom = mix(1.05, 0.95, dot(c, vec3(0.30, 0.59, 0.11)));
+            float mid = dot_weight(f, vec2(0.0), bloom);
+            float sum = 0.0;
+            for (int j = -1; j <= 1; j++) {
+                for (int i = -1; i <= 1; i++) {
+                    sum += dot_weight(f, vec2(float(i), float(j)), bloom);
+                }
             }
+            c = mix(c, mix(1.2 * c * mid, c * sum, 0.85), 0.85);
+        } else if (u_mode > 1.5) {
+            vec2 hp = 0.5 * u_uv.zw * u_src / (u_rect.zw * u_fbo);
+            vec2 edge = (grid_band(f + hp) - grid_band(f - hp)) / (2.0 * hp);
+            c *= 1.0 - 0.75 * max(edge.x, edge.y);
+        } else if (u_mode > 0.5) {
+            vec2 angle = f * 6.283185307;
+            float yfactor = (16.0 + sin(angle.y)) / 17.0;
+            vec3 xfactors = (4.0 + sin(angle.x + offsets)) / 5.0;
+            c *= yfactor * xfactors;
         }
-        c = mix(c, mix(1.2 * c * mid, c * sum, 0.85), 0.85);
-    } else if (u_mode > 1.5) {
-        vec2 hp = 0.5 * u_uv.zw * u_src / (u_rect.zw * u_fbo);
-        vec2 edge = (grid_band(f + hp) - grid_band(f - hp)) / (2.0 * hp);
-        c *= 1.0 - 0.75 * max(edge.x, edge.y);
-    } else if (u_mode > 0.5) {
-        vec2 angle = f * 6.283185307;
-        float yfactor = (16.0 + sin(angle.y)) / 17.0;
-        vec3 xfactors = (4.0 + sin(angle.x + offsets)) / 5.0;
-        c *= yfactor * xfactors;
     }
     FRAG_COLOR = vec4(c * u_bright, 1.0);
 }
@@ -475,5 +500,42 @@ void main() {
     // Eight bits cannot hold the last steps of the fade; finish them.
     c = mix(c, now, step(abs(now - was), vec3(1.5 / 255.0)));
     FRAG_COLOR = vec4(c, 1.0);
+}
+"#;
+
+/// Lightweight balanced color-correction pass run at source resolution (240x160) only when a
+/// custom RetroArch shader AND color correction are both enabled.
+pub const CC_FRAG: &str = r#"
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D u_tex;
+uniform float u_cc;
+varying vec2 v_uv;
+void main() {
+    vec3 c = texture2D(u_tex, v_uv).rgb;
+    if (u_cc < 0.5) {
+        FRAG_COLOR = vec4(c, 1.0);
+        return;
+    }
+    vec3 out_lin;
+    if (u_cc < 1.5) {
+        vec3 lin = pow(max(c, vec3(0.0)), vec3(2.45));
+        out_lin = vec3(
+            0.84 * lin.r + 0.14 * lin.g + 0.02 * lin.b,
+            0.09 * lin.r + 0.78 * lin.g + 0.13 * lin.b,
+            0.04 * lin.r + 0.16 * lin.g + 0.80 * lin.b
+        );
+    } else {
+        vec3 lin = pow(max(c, vec3(0.0)), vec3(2.35));
+        out_lin = vec3(
+            0.86 * lin.r + 0.12 * lin.g + 0.02 * lin.b,
+            0.10 * lin.r + 0.76 * lin.g + 0.14 * lin.b,
+            0.02 * lin.r + 0.14 * lin.g + 0.84 * lin.b
+        );
+    }
+    FRAG_COLOR = vec4(pow(clamp(out_lin, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }
 "#;

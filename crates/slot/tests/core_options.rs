@@ -10,6 +10,20 @@ fn dylib_for(core: Core) -> std::path::PathBuf {
         .join(slot::core::dylib_name(core))
 }
 
+fn open_host_core(path: &std::path::Path) -> Option<LibretroCore> {
+    if !path.exists() {
+        return None;
+    }
+    match LibretroCore::open(path) {
+        Ok(core) => Some(core),
+        Err(slot_retro::CoreError::Load(msg)) => {
+            eprintln!("skipping {}: {msg}", path.display());
+            None
+        }
+        Err(e) => panic!("open {}: {e}", path.display()),
+    }
+}
+
 fn every_serial_mode() -> Vec<&'static str> {
     let carts = [
         ("BPEE", "POKEMON EMER"),
@@ -58,8 +72,8 @@ fn every_option_slot_sets_is_one_the_core_declares() {
     let mut ran = 0;
     for which in Core::ALL {
         let path = dylib_for(which);
-        if !path.exists() {
-            eprintln!("no {} dylib on this host, skipping", which.as_str());
+        if open_host_core(&path).is_none() {
+            eprintln!("no host-loadable {} dylib, skipping", which.as_str());
             continue;
         }
         for serial in every_serial_mode() {
@@ -103,11 +117,10 @@ fn both_cores_declare_a_colour_correction_option() {
         (Core::Gpsp, "gpsp_color_correction"),
     ] {
         let path = dylib_for(which);
-        if !path.exists() {
-            eprintln!("no {} dylib on this host, skipping", which.as_str());
+        let Some(core) = open_host_core(&path) else {
+            eprintln!("no host-loadable {} dylib, skipping", which.as_str());
             continue;
-        }
-        let core = LibretroCore::open(&path).expect("open core");
+        };
         assert!(
             core.declared_options().contains_key(key),
             "{} declares no {key}",
@@ -120,11 +133,10 @@ fn both_cores_declare_a_colour_correction_option() {
 fn a_cable_session_leaves_the_bios_to_the_card() {
     let _g = common::core_lock();
     let path = dylib_for(Core::Mgba);
-    if !path.exists() {
-        eprintln!("no mgba dylib on this host, skipping");
+    let Some(mut core) = open_host_core(&path) else {
+        eprintln!("no host-loadable mgba dylib, skipping");
         return;
-    }
-    let mut core = LibretroCore::open(&path).expect("open core");
+    };
     slot::core::apply_link_options(&mut core, Core::Mgba, 1);
     let set: std::collections::HashMap<String, String> = core.options().into_iter().collect();
     assert_eq!(
@@ -145,11 +157,10 @@ fn a_cable_session_leaves_the_bios_to_the_card() {
 fn a_cable_session_sets_nothing_on_gpsp() {
     let _g = common::core_lock();
     let path = dylib_for(Core::Gpsp);
-    if !path.exists() {
-        eprintln!("no gpsp dylib on this host, skipping");
+    let Some(mut core) = open_host_core(&path) else {
+        eprintln!("no host-loadable gpsp dylib, skipping");
         return;
-    }
-    let mut core = LibretroCore::open(&path).expect("open core");
+    };
     slot::core::apply_link_options(&mut core, Core::Gpsp, 0);
     assert!(
         core.options().is_empty(),
@@ -161,12 +172,11 @@ fn a_cable_session_sets_nothing_on_gpsp() {
 fn a_named_palette_forces_a_plain_game_boy_without_hardware_presets() {
     let _g = common::core_lock();
     let path = dylib_for(Core::Mgba);
-    if !path.exists() {
-        eprintln!("no mgba dylib on this host, skipping");
+    let Some(mut core) = open_host_core(&path) else {
+        eprintln!("no host-loadable mgba dylib, skipping");
         return;
-    }
+    };
     let p = slot_store::GbPalette::parse("SGB 1-A").unwrap();
-    let mut core = LibretroCore::open(&path).expect("open core");
     slot::core::apply_core_options(
         &mut core,
         Core::Mgba,
@@ -280,11 +290,10 @@ fn a_colour_game_keeps_autodetect() {
 fn an_original_game_boy_game_runs_on_the_plain_model_with_auto() {
     let _g = common::core_lock();
     let path = dylib_for(Core::Mgba);
-    if !path.exists() {
-        eprintln!("no mgba dylib on this host, skipping");
+    let Some(mut core) = open_host_core(&path) else {
+        eprintln!("no host-loadable mgba dylib, skipping");
         return;
-    }
-    let mut core = LibretroCore::open(&path).expect("open core");
+    };
     slot::core::apply_core_options(
         &mut core,
         Core::Mgba,
@@ -310,8 +319,8 @@ fn an_original_game_boy_game_runs_on_the_plain_model_with_auto() {
 fn mgba_answers_the_game_boy_player_logo_except_for_gba_video() {
     let _g = common::core_lock();
     let path = dylib_for(Core::Mgba);
-    if !path.exists() {
-        eprintln!("no mgba dylib on this host, skipping");
+    if open_host_core(&path).is_none() {
+        eprintln!("no host-loadable mgba dylib, skipping");
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -356,12 +365,11 @@ fn the_blending_off_slot_sets_is_one_the_core_declares() {
     let _g = common::core_lock();
     for which in Core::ALL {
         let path = dylib_for(which);
-        if !path.exists() {
-            eprintln!("no {} dylib on this host, skipping", which.as_str());
+        let Some(mut core) = open_host_core(&path) else {
+            eprintln!("no host-loadable {} dylib, skipping", which.as_str());
             continue;
-        }
+        };
         let platform = test_platform(which);
-        let mut core = LibretroCore::open(&path).expect("open core");
         slot::core::apply_core_options(&mut core, which, platform, "auto", false, false, None);
         slot::core::apply_blending_off(&mut core, which);
         every_option_is_one_the_core_has(&core, &format!("{} blending off", which.as_str()));
@@ -382,11 +390,10 @@ fn both_cores_declare_a_frame_blending_option() {
         (Core::Gpsp, "gpsp_frame_mixing"),
     ] {
         let path = dylib_for(which);
-        if !path.exists() {
-            eprintln!("no {} dylib on this host, skipping", which.as_str());
+        let Some(core) = open_host_core(&path) else {
+            eprintln!("no host-loadable {} dylib, skipping", which.as_str());
             continue;
-        }
-        let core = LibretroCore::open(&path).expect("open core");
+        };
         assert!(
             core.declared_options().contains_key(key),
             "{} declares no {key}",
@@ -426,11 +433,10 @@ fn the_cores_with_a_solar_sensor_take_every_sunlight_level_slot_can_send() {
             continue;
         };
         let path = dylib_for(which);
-        if !path.exists() {
-            eprintln!("no {} dylib on this host, skipping", which.as_str());
+        let Some(core) = open_host_core(&path) else {
+            eprintln!("no host-loadable {} dylib, skipping", which.as_str());
             continue;
-        }
-        let core = LibretroCore::open(&path).expect("open core");
+        };
         let levels = core
             .declared_options()
             .get(key)

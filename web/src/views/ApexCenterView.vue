@@ -691,6 +691,34 @@ onMounted(loadAll)
           />
           <span>{{ t('Simulated Tilt (L2/R2)', 'Sensor inclinación (L2/R2)') }}</span>
         </label>
+        <label class="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            :checked="state.cartWear"
+            @change="savePatch({ cartWear: ($event.target as HTMLInputElement).checked })"
+          />
+          <span>{{ t('Cartridge Wear Patina (by playtime)', 'Pátina de uso en cartuchos (por horas)') }}</span>
+        </label>
+        <label class="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            :checked="state.showHidden"
+            @change="savePatch({ showHidden: ($event.target as HTMLInputElement).checked })"
+          />
+          <span>{{ t('Show Hidden Games on Console Shelf', 'Mostrar juegos ocultos en el estante') }}</span>
+        </label>
+        <label class="block text-sm space-y-1">
+          <span class="text-muted-foreground">{{ t('RTC Clock Offset (berries / day-night)', 'Desfase reloj RTC (bayas / día-noche)') }}</span>
+          <select
+            :value="state.rtcOffsetHours"
+            class="w-full rounded-lg border border-border bg-background px-3 py-2"
+            @change="savePatch({ rtcOffsetHours: Number(($event.target as HTMLSelectElement).value) })"
+          >
+            <option v-for="h in [-12, -9, -6, -3, -2, -1, 0, 1, 2, 3, 6, 9, 12]" :key="h" :value="h">
+              {{ h === 0 ? t('0 h (Real clock)', '0 h (Hora real)') : `${h > 0 ? '+' : ''}${h} h` }}
+            </option>
+          </select>
+        </label>
       </div>
     </div>
 
@@ -935,6 +963,25 @@ onMounted(loadAll)
         <h2 class="font-semibold flex items-center gap-2">
           <Wand2 class="h-4 w-4 text-accent" /> {{ t('Custom Shaders (.glsl / .glslp)', 'Shaders personalizados (.glsl / .glslp)') }}
         </h2>
+        <p class="text-xs text-muted-foreground">
+          {{
+            t(
+              'Uploaded shaders also appear directly on the console in Screen → GBA / GBC / GB → Shader.',
+              'Los shaders subidos también aparecen directamente en la consola en Pantalla → GBA / GBC / GB → Shader.',
+            )
+          }}
+        </p>
+        <label v-if="state" class="block text-sm space-y-1">
+          <span class="text-muted-foreground">{{ t('Active Custom Shader Override', 'Shader personalizado activo') }}</span>
+          <select
+            :value="state.customShader"
+            class="w-full rounded-lg border border-border bg-background px-3 py-2"
+            @change="savePatch({ customShader: ($event.target as HTMLSelectElement).value })"
+          >
+            <option value="">{{ t('Built-in / Console Selection', 'Integrado / Elegido en consola') }}</option>
+            <option v-for="s in shaders" :key="s" :value="s">{{ s }}</option>
+          </select>
+        </label>
         <label class="inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm cursor-pointer hover:bg-muted">
           {{ t('Upload Shader', 'Subir Shader') }}
           <input type="file" accept=".glsl,.glslp" class="hidden" @change="onUploadShader" />
@@ -950,6 +997,38 @@ onMounted(loadAll)
         <h2 class="font-semibold flex items-center gap-2">
           <Music class="h-4 w-4 text-accent" /> {{ t('Shelf BGM (.wav)', 'Música del Estante (.wav)') }}
         </h2>
+        <div v-if="state" class="space-y-3 rounded-lg border border-border/60 p-3">
+          <label class="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              :checked="state.bgmEnabled"
+              @change="savePatch({ bgmEnabled: ($event.target as HTMLInputElement).checked })"
+            />
+            <span>{{ t('Enable Ambient Shelf Music', 'Activar música de fondo en el estante') }}</span>
+          </label>
+          <label class="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              :checked="state.bgmShuffle"
+              @change="savePatch({ bgmShuffle: ($event.target as HTMLInputElement).checked })"
+            />
+            <span>{{ t('Shuffle Tracks', 'Reproducción aleatoria') }}</span>
+          </label>
+          <label class="block text-sm space-y-1">
+            <span class="text-muted-foreground">
+              {{ t('BGM Volume', 'Volumen música') }}: <strong>{{ state.bgmVolume }}%</strong>
+            </span>
+            <input
+              type="range"
+              min="5"
+              max="100"
+              step="5"
+              :value="state.bgmVolume"
+              class="w-full"
+              @change="savePatch({ bgmVolume: Number(($event.target as HTMLInputElement).value) })"
+            />
+          </label>
+        </div>
         <label class="inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm cursor-pointer hover:bg-muted">
           {{ t('Upload WAV Track', 'Subir pista WAV') }}
           <input type="file" accept=".wav" class="hidden" @change="onUploadBgm" />

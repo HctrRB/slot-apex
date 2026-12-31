@@ -1230,7 +1230,8 @@ fn only_the_selected_rows_value_is_lit() {
         press(&mut a, Btn::Down);
     }
     press(&mut a, Btn::A);
-    for _ in 0..QuickRow::Wifi.position(&a.hidden_rows()) {
+    let target_pos = QuickRow::DateTime.position(&a.hidden_rows());
+    for _ in 0..target_pos.saturating_sub(1) {
         press(&mut a, Btn::Down);
     }
     let out = frame(&a);

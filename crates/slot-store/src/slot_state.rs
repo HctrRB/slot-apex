@@ -487,6 +487,9 @@ pub struct SlotState {
     pub shader_gba: Shader,
     pub shader_gb: Shader,
     pub shader_gbc: Shader,
+    pub custom_shader_gba: Option<String>,
+    pub custom_shader_gb: Option<String>,
+    pub custom_shader_gbc: Option<String>,
     pub resume_insert: bool,
     pub resume_power_on: bool,
     pub rewind: bool,
@@ -698,6 +701,9 @@ impl Default for SlotState {
             shader_gba: Shader::Grid,
             shader_gb: Shader::Simpletex,
             shader_gbc: Shader::Simpletex,
+            custom_shader_gba: None,
+            custom_shader_gb: None,
+            custom_shader_gbc: None,
             resume_insert: true,
             resume_power_on: true,
             rewind: true,
@@ -840,6 +846,15 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         s.colour_correction_gbc as u8
     ));
     text.push_str(&format!("shader_gbc={}\n", s.shader_gbc.name()));
+    if let Some(name) = s.custom_shader_gba.as_deref() {
+        text.push_str(&format!("custom_shader_gba={name}\n"));
+    }
+    if let Some(name) = s.custom_shader_gb.as_deref() {
+        text.push_str(&format!("custom_shader_gb={name}\n"));
+    }
+    if let Some(name) = s.custom_shader_gbc.as_deref() {
+        text.push_str(&format!("custom_shader_gbc={name}\n"));
+    }
     text.push_str(&format!("dim={}\n", s.dim));
     text.push_str(&format!("saturation={}\n", s.saturation));
     text.push_str(&format!("contrast={}\n", s.contrast));
@@ -960,6 +975,9 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut shader_gba = None;
     let mut shader_gb = None;
     let mut shader_gbc = None;
+    let mut custom_shader_gba = None;
+    let mut custom_shader_gb = None;
+    let mut custom_shader_gbc = None;
     let mut auto_load = None;
     let mut resume_insert = None;
     let mut resume_power_on = None;
@@ -1041,6 +1059,9 @@ fn parse(text: &str) -> Option<SlotState> {
             "ghosting_gb" => ghosting_gb = flag(value),
             "ghosting_gbc" => ghosting_gbc = flag(value),
             "shader_gba" => shader_gba = Shader::parse(value).filter(|s| Shader::GBA.contains(s)),
+            "custom_shader_gba" => custom_shader_gba = shader_file_name(value),
+            "custom_shader_gb" => custom_shader_gb = shader_file_name(value),
+            "custom_shader_gbc" => custom_shader_gbc = shader_file_name(value),
             "auto_load" => auto_load = auto_load_value(value),
             "resume_insert" => resume_insert = flag(value),
             "resume_power_on" => resume_power_on = flag(value),
@@ -1133,6 +1154,9 @@ fn parse(text: &str) -> Option<SlotState> {
         shader_gba: shader_gba.unwrap_or(fallback.shader_gba),
         shader_gb: shader_gb.unwrap_or(fallback.shader_gb),
         shader_gbc: shader_gbc.or(shader_gb).unwrap_or(fallback.shader_gbc),
+        custom_shader_gba,
+        custom_shader_gb,
+        custom_shader_gbc,
         resume_insert: resume_insert
             .or(auto_load.map(|(insert, _)| insert))
             .unwrap_or(fallback.resume_insert),
@@ -1240,6 +1264,36 @@ fn level(value: &str, max: u8) -> Option<u8> {
 
 fn overlay_name(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
+}
+
+fn shader_file_name(value: &str) -> Option<String> {
+    (!value.is_empty() && !value.starts_with('.') && !value.contains(['/', '\\', '\0']))
+        .then(|| value.to_string())
+}
+
+#[cfg(test)]
+mod custom_shader_tests {
+    use super::*;
+
+    #[test]
+    fn custom_shader_fields_round_trip_and_reject_unsafe_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("Config")).unwrap();
+        let state = SlotState {
+            custom_shader_gba: Some("lcd-grid-v2.glsl".into()),
+            custom_shader_gb: Some("gba-color-old.glsl".into()),
+            custom_shader_gbc: None,
+            ..SlotState::default()
+        };
+        write_slot_state(dir.path(), &state).unwrap();
+        let read = read_slot_state(dir.path());
+        assert_eq!(read.custom_shader_gba.as_deref(), Some("lcd-grid-v2.glsl"));
+        assert_eq!(read.custom_shader_gb.as_deref(), Some("gba-color-old.glsl"));
+        assert_eq!(read.custom_shader_gbc, None);
+        assert_eq!(shader_file_name("../evil.glsl"), None);
+        assert_eq!(shader_file_name(".hidden.glsl"), None);
+        assert_eq!(shader_file_name(""), None);
+    }
 }
 
 fn flag(value: &str) -> Option<bool> {

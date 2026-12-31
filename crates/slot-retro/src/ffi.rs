@@ -13,6 +13,7 @@ pub const GET_VARIABLE: c_uint = 15;
 pub const SET_VARIABLES: c_uint = 16;
 pub const GET_VARIABLE_UPDATE: c_uint = 17;
 pub const GET_RUMBLE_INTERFACE: c_uint = 23;
+pub const GET_SENSOR_INTERFACE: c_uint = 25;
 pub const GET_LOG_INTERFACE: c_uint = 27;
 pub const GET_SAVE_DIRECTORY: c_uint = 31;
 pub const SET_MEMORY_MAPS: c_uint = 36 | 0x10000;
@@ -44,6 +45,22 @@ pub const SET_NETPACKET_INTERFACE: c_uint = 78;
 
 pub const RUMBLE_STRONG: c_uint = 0;
 pub const RUMBLE_WEAK: c_uint = 1;
+
+pub const SENSOR_ACCELEROMETER_X: c_uint = 0;
+pub const SENSOR_ACCELEROMETER_Y: c_uint = 1;
+pub const SENSOR_ACCELEROMETER_Z: c_uint = 2;
+pub const SENSOR_GYROSCOPE_X: c_uint = 3;
+pub const SENSOR_GYROSCOPE_Y: c_uint = 4;
+pub const SENSOR_GYROSCOPE_Z: c_uint = 5;
+
+pub type SetSensorStateFn = unsafe extern "C" fn(c_uint, c_uint, c_uint) -> bool;
+pub type GetSensorInputFn = unsafe extern "C" fn(c_uint, c_uint) -> f32;
+
+#[repr(C)]
+pub struct SensorInterface {
+    pub set_sensor_state: SetSensorStateFn,
+    pub get_sensor_input: GetSensorInputFn,
+}
 
 pub const PIXEL_FORMAT_XRGB8888: c_uint = 1;
 pub const PIXEL_FORMAT_RGB565: c_uint = 2;

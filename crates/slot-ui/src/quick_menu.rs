@@ -1901,6 +1901,10 @@ pub struct QuickMenu<'a> {
     pub gb_overlay: Option<[(TexId, u32, u32); 2]>,
     pub gbc_overlay: Option<[(TexId, u32, u32); 2]>,
     pub overlay: Option<[(TexId, u32, u32); 2]>,
+    pub gba_shader: Option<[(TexId, u32, u32); 2]>,
+    pub gb_shader: Option<[(TexId, u32, u32); 2]>,
+    pub gbc_shader: Option<[(TexId, u32, u32); 2]>,
+    pub shader: Option<[(TexId, u32, u32); 2]>,
     pub bound: Option<&'a [Option<FacePair>]>,
     pub description: Option<(TexId, u32, u32)>,
     pub over_game: bool,
@@ -1979,6 +1983,16 @@ impl QuickMenu<'_> {
                 QuickRow::GbOverlay => self.gb_overlay.map(|c| c[lit as usize]),
                 QuickRow::GbcOverlay => self.gbc_overlay.map(|c| c[lit as usize]),
                 QuickRow::Overlay => self.overlay.map(|c| c[lit as usize]),
+                QuickRow::GbaShader if self.gba_shader.is_some() => {
+                    self.gba_shader.map(|c| c[lit as usize])
+                }
+                QuickRow::GbShader if self.gb_shader.is_some() => {
+                    self.gb_shader.map(|c| c[lit as usize])
+                }
+                QuickRow::GbcShader if self.gbc_shader.is_some() => {
+                    self.gbc_shader.map(|c| c[lit as usize])
+                }
+                QuickRow::Shader if self.shader.is_some() => self.shader.map(|c| c[lit as usize]),
                 _ if row.binds() => self
                     .bound
                     .and_then(|b| b.get(row.index()).copied().flatten())

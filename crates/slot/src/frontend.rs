@@ -94,12 +94,14 @@ pub struct Frontend {
     quick_bt: QuickClock,
     bt_polled: Option<Instant>,
     ui_language: slot_store::Language,
+    calibration_profile: String,
     apex_cache: slot_store::ApexStateCache,
     hud_overlay: HudOverlay,
     wallpaper: WallpaperSync,
     picking_faces: PickingSync,
     game_bezel: BezelSync,
     overlay: OverlaySync,
+    custom_shader: CustomShaderSync,
     look: Option<ShelfLook>,
     link_shot: Option<TexId>,
     link_shot_size: (u32, u32),
@@ -194,6 +196,13 @@ struct OverlaySync {
     shown: Option<ShownOverlay>,
     ds: Option<crate::overlay::DecodedOverlay>,
     labels: [String; 4],
+    faces: [(Option<TexId>, Option<TexId>); 4],
+}
+
+#[derive(Default)]
+struct CustomShaderSync {
+    loaded: Option<String>,
+    labels: [Option<String>; 4],
     faces: [(Option<TexId>, Option<TexId>); 4],
 }
 
@@ -732,12 +741,14 @@ impl Frontend {
             quick_bt: QuickClock::default(),
             bt_polled: None,
             ui_language: initial_lang,
+            calibration_profile: String::new(),
             apex_cache: slot_store::ApexStateCache::new(),
             hud_overlay: HudOverlay::default(),
             wallpaper: WallpaperSync::default(),
             picking_faces: PickingSync::default(),
             game_bezel: BezelSync::default(),
             overlay: OverlaySync::default(),
+            custom_shader: CustomShaderSync::default(),
             look: None,
             grounds: None,
             link_shot: None,
@@ -1258,11 +1269,12 @@ impl Frontend {
             return;
         }
         let tex = match self.link_shot {
-            Some(id) if self.link_shot_size == (w, h) => {
+            Some(id) => {
                 compositor.update_texture(id, w, h, &rgba);
+                self.link_shot_size = (w, h);
                 id
             }
-            _ => {
+            None => {
                 let id = compositor.create_texture_nearest(w, h, &rgba);
                 self.link_shot = Some(id);
                 self.link_shot_size = (w, h);
@@ -1335,7 +1347,34 @@ impl Frontend {
         compositor.set_dim(self.session.app().dim());
         compositor.set_saturation(self.session.app().saturation());
         compositor.set_contrast(self.session.app().contrast());
+        let cal_profile = self
+            .session
+            .app()
+            .apex_snapshot()
+            .calibration_profile
+            .as_str();
+        if self.calibration_profile != cal_profile {
+            self.calibration_profile = cal_profile.to_string();
+            compositor.set_calibration_profile(cal_profile);
+            let _ = slot_gfx::apply_calibration_profile(cal_profile);
+        }
         compositor.set_picture(self.session.app().picture_rect());
+        let cc_mode = if self
+            .session
+            .app()
+            .authentic(self.session.app().playing_platform())
+            || !self.session.app().colour_correction()
+        {
+            slot_gfx::ColourCorrection::Off
+        } else {
+            match self.session.app().playing_platform() {
+                Console::Gba | Console::Gbav => slot_gfx::ColourCorrection::Gba,
+                Console::Gb | Console::Gbc => slot_gfx::ColourCorrection::Gbc,
+                #[cfg(feature = "nds")]
+                Console::Nds => slot_gfx::ColourCorrection::Off,
+            }
+        };
+        compositor.set_colour_correction(cc_mode);
         compositor.set_screen_effect(self.session.app().screen_effect());
         compositor.set_authentic_screen(authentic_screen(self.session.app()));
         compositor.set_lcd(self.session.app().lcd());
@@ -1396,6 +1435,8 @@ impl Frontend {
             self.game_bezel.labels = Default::default();
             self.overlay.want = None;
             self.overlay.labels = Default::default();
+            self.custom_shader.loaded = None;
+            self.custom_shader.labels = Default::default();
         }
         sync_quick_clock(self.session.app_mut(), compositor, &mut self.quick_clock);
         sync_quick_network(self.session.app_mut(), compositor, &mut self.quick_network);
@@ -1443,6 +1484,7 @@ impl Frontend {
             &mut self.overlay,
             self.ds.showing_top(),
         );
+        sync_custom_shaders(self.session.app_mut(), compositor, &mut self.custom_shader);
         compositor.set_sp_frame(self.session.app().picture_on_top());
         sync_core_picker(
             self.session.app_mut(),
@@ -1779,6 +1821,7 @@ impl Frontend {
     }
 
     pub fn stop(&mut self) {
+        self.session.flush_playtime();
         self.session.app_mut().end_server();
         self.session.app_mut().flush_resume();
         self.session.app_mut().settle_saves();
@@ -2516,6 +2559,68 @@ fn sync_overlay(app: &mut App, compositor: &mut Compositor, state: &mut OverlayS
     }
 }
 
+fn sync_custom_shaders(app: &mut App, compositor: &mut Compositor, state: &mut CustomShaderSync) {
+    for platform in [
+        Console::Gba,
+        Console::Gb,
+        Console::Gbc,
+        #[cfg(feature = "nds")]
+        Console::Nds,
+    ] {
+        let at = crate::app::overlay_slot(platform);
+        let label = app.custom_shader_label(platform);
+        if state.labels[at] != label {
+            match label.as_deref() {
+                Some(text) => {
+                    let (dim, lit) = (quick_value_face(text, false), quick_value_face(text, true));
+                    let (dim_size, lit_size) = ((dim.w, dim.h), (lit.w, lit.h));
+                    let dim = upload(compositor, &mut state.faces[at].0, dim);
+                    let lit = upload(compositor, &mut state.faces[at].1, lit);
+                    app.set_quick_shader_faces(
+                        platform,
+                        Some([(dim, dim_size.0, dim_size.1), (lit, lit_size.0, lit_size.1)]),
+                    );
+                }
+                None => app.set_quick_shader_faces(platform, None),
+            }
+            state.labels[at] = label;
+        }
+    }
+    let want = app.active_custom_shader().map(str::to_owned);
+    if want == state.loaded {
+        return;
+    }
+    match want.as_deref() {
+        Some(name) => {
+            if let Some(root) = app.root() {
+                match crate::shader_file::load(root, name) {
+                    Ok(loaded) => {
+                        if let Err(e) =
+                            compositor.set_custom_shader(Some((&loaded.source, loaded.linear)))
+                        {
+                            eprintln!("slot: custom shader {name}: {e}");
+                            let _ = compositor.set_custom_shader(None);
+                        } else {
+                            eprintln!(
+                                "slot: custom shader {name} active (linear={})",
+                                loaded.linear
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("slot: custom shader {name}: {e}");
+                        let _ = compositor.set_custom_shader(None);
+                    }
+                }
+            }
+        }
+        None => {
+            let _ = compositor.set_custom_shader(None);
+        }
+    }
+    state.loaded = want;
+}
+
 fn sync_shelf_wallpaper(app: &mut App, compositor: &mut Compositor, state: &mut WallpaperSync) {
     let size = app.wallpaper_size();
     let shown = app.shown_wallpaper();
@@ -3006,7 +3111,8 @@ impl Frontend {
             for (r, pair) in QuickRow::ALL.iter().zip(faces.labels.iter_mut()) {
                 for lit in [false, true] {
                     let f = slot_ui::quick_label_face_lang(*r, lit, lang);
-                    let tex = compositor.create_texture(f.w, f.h, &f.rgba);
+                    let tex = pair[lit as usize].0;
+                    compositor.update_texture(tex, f.w, f.h, &f.rgba);
                     pair[lit as usize] = (tex, f.w, f.h);
                 }
             }
@@ -3014,14 +3120,16 @@ impl Frontend {
                 let label = slot_ui::i18n::tr(lang, v.text());
                 for lit in [false, true] {
                     let f = quick_value_face(label, lit);
-                    let tex = compositor.create_texture(f.w, f.h, &f.rgba);
+                    let tex = pair[lit as usize].0;
+                    compositor.update_texture(tex, f.w, f.h, &f.rgba);
                     pair[lit as usize] = (tex, f.w, f.h);
                 }
             }
             for (light, slot) in [(false, &mut faces.legend), (true, &mut faces.legend_light)] {
                 let built = quick_legend_faces_lang(footer_ink(light), lang);
                 for (dst, f) in slot.iter_mut().zip(built) {
-                    let tex = compositor.create_texture(f.w, f.h, &f.rgba);
+                    let tex = dst.0;
+                    compositor.update_texture(tex, f.w, f.h, &f.rgba);
                     *dst = (tex, f.w);
                 }
             }
@@ -3081,11 +3189,11 @@ impl Frontend {
                 slot_ui::text::draw_centred(&mut rgba, w, h, &layout, [0xf6, 0xf4, 0xef]);
             }
             let tex = match self.hud_overlay.tex {
-                Some(id) if self.hud_overlay.size == (w, h) => {
+                Some(id) => {
                     compositor.update_texture(id, w, h, &rgba);
                     id
                 }
-                _ => compositor.create_texture(w, h, &rgba),
+                None => compositor.create_texture(w, h, &rgba),
             };
             self.hud_overlay.tex = Some(tex);
             self.hud_overlay.size = (w, h);

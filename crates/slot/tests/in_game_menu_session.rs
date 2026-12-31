@@ -100,6 +100,24 @@ fn the_in_game_menu_pauses_the_game_and_resume_runs_it_again() {
     );
 }
 
+fn go_to_in_game(s: &mut Session, now: &mut Millis, target: QuickRow) {
+    // Navigate from Resume -> Settings -> PlayScreen -> target row dynamically.
+    let mut guard = 0;
+    while s.app().in_game_menu() != Some(QuickRow::Settings) {
+        tap(s, now, Btn::Down);
+        guard += 1;
+        assert!(guard < 20, "never reached Settings");
+    }
+    tap(s, now, Btn::A); // Settings -> PlayScreen
+    tap(s, now, Btn::A); // PlayScreen -> Shader (first row)
+    guard = 0;
+    while s.app().in_game_menu() != Some(target) {
+        tap(s, now, Btn::Down);
+        guard += 1;
+        assert!(guard < 24, "never reached {target:?}");
+    }
+}
+
 #[test]
 fn colour_correction_changed_behind_the_menu_redraws_the_paused_frame() {
     let (mut s, _d, mut now) = session_playing();
@@ -109,9 +127,7 @@ fn colour_correction_changed_behind_the_menu_redraws_the_paused_frame() {
     );
     open_menu(&mut s, &mut now);
     assert!(runs_at(&mut s, &mut now, Speed::Paused));
-    for btn in [Btn::Down, Btn::A, Btn::A, Btn::Down] {
-        tap(&mut s, &mut now, btn);
-    }
+    go_to_in_game(&mut s, &mut now, QuickRow::ColourCorrection);
     assert_eq!(s.app().in_game_menu(), Some(QuickRow::ColourCorrection));
     let shown = s.emu().map(|e| e.published_count()).expect("no core");
     tap(&mut s, &mut now, Btn::Right);
@@ -136,9 +152,7 @@ fn frame_blending_changed_behind_the_menu_reaches_the_gpu_and_leaves_the_core_pa
     );
     open_menu(&mut s, &mut now);
     assert!(runs_at(&mut s, &mut now, Speed::Paused));
-    for btn in [Btn::Down, Btn::A, Btn::A, Btn::Down, Btn::Down] {
-        tap(&mut s, &mut now, btn);
-    }
+    go_to_in_game(&mut s, &mut now, QuickRow::Blending);
     assert_eq!(s.app().in_game_menu(), Some(QuickRow::Blending));
     assert_eq!(s.app().frame_blend(), slot_gfx::FrameBlend::Off);
     tap(&mut s, &mut now, Btn::Right);

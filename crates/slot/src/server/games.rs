@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -84,6 +84,8 @@ pub(super) fn modified_ms(path: &Path) -> u64 {
 struct Index {
     saves: HashMap<String, Vec<String>>,
     guides: HashMap<String, String>,
+    cheats: HashSet<String>,
+    hidden: BTreeSet<String>,
     states: Vec<(Core, HashSet<String>)>,
 }
 
@@ -117,6 +119,15 @@ impl Index {
             .into_iter()
             .filter_map(|(lower, name)| lower.strip_suffix(".txt").map(|s| (s.to_string(), name)))
             .collect();
+        let cheats = fs::read_dir(root.join("Cheats").join(tag))
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| !n.starts_with('.'))
+            .filter_map(|n| n.to_lowercase().strip_suffix(".cht").map(str::to_string))
+            .collect();
+        let hidden = crate::hidden::load(root);
         let states = Core::ALL
             .iter()
             .filter(|c| c.runs(platform))
@@ -135,6 +146,8 @@ impl Index {
         Index {
             saves,
             guides,
+            cheats,
+            hidden,
             states,
         }
     }
@@ -148,6 +161,15 @@ impl Index {
 
     fn guide(&self, stem: &str) -> Option<&str> {
         self.guides.get(&stem.to_lowercase()).map(String::as_str)
+    }
+
+    fn has_cheats(&self, stem: &str) -> bool {
+        self.cheats.contains(&stem.to_lowercase())
+    }
+
+    fn is_hidden(&self, cart: &Cart, rom: &str) -> bool {
+        self.hidden
+            .contains(&crate::hidden::entry_key(cart.platform, rom))
     }
 
     fn state_count(&self, root: &Path, cart: &Cart) -> usize {
@@ -192,7 +214,8 @@ fn row(root: &Path, index: &Index, cart: &Cart, id: usize) -> Value {
         "savesCount": index.saves(&cart.stem).len(),
         "statesCount": index.state_count(root, cart),
         "guidesCount": usize::from(index.guide(&cart.stem).is_some()),
-        "cheatsCount": 0,
+        "cheatsCount": usize::from(index.has_cheats(&cart.stem)),
+        "hidden": index.is_hidden(cart, &rom),
         "multiDisc": false,
     })
 }

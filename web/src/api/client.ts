@@ -104,6 +104,8 @@ export interface GameRow {
   savesCount: number
   statesCount: number
   guidesCount: number
+  cheatsCount?: number
+  hidden?: boolean
 }
 
 export interface PlatformGames {

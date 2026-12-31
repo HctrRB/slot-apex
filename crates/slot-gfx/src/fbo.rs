@@ -37,6 +37,9 @@ pub struct Compositor {
     dim: f32,
     saturation: f32,
     contrast: f32,
+    cal_gain: [f32; 3],
+    cal_sat: f32,
+    cal_con: f32,
     shake: f32,
     window: (u32, u32),
     screen: f32,
@@ -119,6 +122,9 @@ impl Compositor {
                 dim: dim_gain(0),
                 saturation: saturation_boost(0),
                 contrast: contrast_boost(0),
+                cal_gain: [1.0, 1.0, 1.0],
+                cal_sat: 0.0,
+                cal_con: 0.0,
                 shake: 0.0,
                 window: (OUT_W, OUT_H),
                 screen: 0.0,
@@ -234,9 +240,13 @@ impl Compositor {
 
     pub fn grade(&self) -> crate::grade::ColorGrade {
         crate::grade::ColorGrade {
-            gain: self.gain.map(|g| g * self.dim),
-            saturation: self.saturation,
-            contrast: self.contrast,
+            gain: [
+                self.gain[0] * self.cal_gain[0] * self.dim,
+                self.gain[1] * self.cal_gain[1] * self.dim,
+                self.gain[2] * self.cal_gain[2] * self.dim,
+            ],
+            saturation: self.saturation + self.cal_sat,
+            contrast: self.contrast + self.cal_con,
         }
     }
 
@@ -256,8 +266,27 @@ impl Compositor {
         self.contrast = contrast_boost(step);
     }
 
+    pub fn set_calibration_profile(&mut self, profile: &str) {
+        let (gain, sat, con) = match profile {
+            "warm" => ([1.0, 0.96, 0.90], 0.0, 0.0),
+            "vivid" => ([1.0, 1.0, 1.0], 0.14, 0.05),
+            _ => ([1.0, 1.0, 1.0], 0.0, 0.0),
+        };
+        self.cal_gain = gain;
+        self.cal_sat = sat;
+        self.cal_con = con;
+    }
+
     pub fn set_screen_effect(&mut self, effect: crate::ScreenEffect) {
         self.game.set_effect(effect, &self.quad);
+    }
+
+    pub fn set_colour_correction(&mut self, mode: crate::ColourCorrection) {
+        self.game.set_colour_correction(mode);
+    }
+
+    pub fn set_custom_shader(&mut self, source: Option<(&str, bool)>) -> Result<(), GfxError> {
+        self.game.set_custom_shader(source, &self.quad)
     }
 
     pub fn set_authentic_screen(&mut self, screen: crate::Screen) {
@@ -670,10 +699,14 @@ impl Compositor {
             gl::Clear(gl::COLOR_BUFFER_BIT);
             gl::UseProgram(self.blit);
             gl::ActiveTexture(gl::TEXTURE0);
-            let [r, g, b] = self.gain.map(|g| g * self.dim);
+            let [r, g, b] = [
+                self.gain[0] * self.cal_gain[0] * self.dim,
+                self.gain[1] * self.cal_gain[1] * self.dim,
+                self.gain[2] * self.cal_gain[2] * self.dim,
+            ];
             gl::Uniform3f(self.u_gain, r, g, b);
-            gl::Uniform1f(self.u_saturation, self.saturation);
-            gl::Uniform1f(self.u_contrast, self.contrast);
+            gl::Uniform1f(self.u_saturation, self.saturation + self.cal_sat);
+            gl::Uniform1f(self.u_contrast, self.contrast + self.cal_con);
             gl::BindTexture(gl::TEXTURE_2D, self.tex);
         }
         if self.native() {

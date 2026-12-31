@@ -8,6 +8,20 @@ fn dylib_for(core: Core) -> std::path::PathBuf {
         .join(slot::core::dylib_name(core))
 }
 
+fn open_host_core(path: &std::path::Path) -> Option<slot_retro::LibretroCore> {
+    if !path.exists() {
+        return None;
+    }
+    match slot_retro::LibretroCore::open(path) {
+        Ok(core) => Some(core),
+        Err(slot_retro::CoreError::Load(msg)) => {
+            eprintln!("skipping {}: {msg}", path.display());
+            None
+        }
+        Err(e) => panic!("open {}: {e}", path.display()),
+    }
+}
+
 #[test]
 fn each_core_resolves_to_its_own_dylib() {
     assert_ne!(
@@ -25,26 +39,20 @@ fn each_core_resolves_to_its_own_dylib() {
 
 #[test]
 fn gpsp_loads_and_runs_a_frame() {
-    let path = dylib_for(Core::Gpsp);
-    if !path.exists() {
-        eprintln!("no gpSP dylib on this host, skipping");
-        return;
-    }
     let _g = common::core_lock();
-    let mut core = slot_retro::LibretroCore::open(&path).expect("open gpsp");
+    let Some(mut core) = open_host_core(&dylib_for(Core::Gpsp)) else {
+        return;
+    };
     core.set_option("gpsp_serial", "rfu");
     assert_eq!(core.option("gpsp_serial"), Some("rfu".to_string()));
 }
 
 #[test]
 fn gpsp_is_told_its_serial_mode_before_load() {
-    let path = dylib_for(Core::Gpsp);
-    if !path.exists() {
-        eprintln!("no gpSP dylib on this host, skipping");
-        return;
-    }
     let _g = common::core_lock();
-    let mut core = slot_retro::LibretroCore::open(&path).expect("open gpsp");
+    let Some(mut core) = open_host_core(&dylib_for(Core::Gpsp)) else {
+        return;
+    };
     slot::core::apply_core_options(
         &mut core,
         Core::Gpsp,
@@ -63,13 +71,10 @@ fn gpsp_is_told_its_serial_mode_before_load() {
 
 #[test]
 fn gpsp_is_told_the_serial_mode_it_is_handed() {
-    let path = dylib_for(Core::Gpsp);
-    if !path.exists() {
-        eprintln!("no gpSP dylib on this host, skipping");
-        return;
-    }
     let _g = common::core_lock();
-    let mut core = slot_retro::LibretroCore::open(&path).expect("open gpsp");
+    let Some(mut core) = open_host_core(&dylib_for(Core::Gpsp)) else {
+        return;
+    };
     for serial in ["rfu", "mul_poke", "mul_aw1", "mul_aw2"] {
         slot::core::apply_core_options(
             &mut core,
@@ -90,13 +95,10 @@ fn gpsp_is_told_the_serial_mode_it_is_handed() {
 
 #[test]
 fn gpsp_boots_through_the_bios_when_the_card_carries_one() {
-    let path = dylib_for(Core::Gpsp);
-    if !path.exists() {
-        eprintln!("no gpSP dylib on this host, skipping");
-        return;
-    }
     let _g = common::core_lock();
-    let mut core = slot_retro::LibretroCore::open(&path).expect("open gpsp");
+    let Some(mut core) = open_host_core(&dylib_for(Core::Gpsp)) else {
+        return;
+    };
     slot::core::apply_core_options(
         &mut core,
         Core::Gpsp,
@@ -126,13 +128,10 @@ fn gpsp_boots_through_the_bios_when_the_card_carries_one() {
 
 #[test]
 fn gpsp_is_left_on_its_own_boot_default_when_the_card_has_no_bios() {
-    let path = dylib_for(Core::Gpsp);
-    if !path.exists() {
-        eprintln!("no gpSP dylib on this host, skipping");
-        return;
-    }
     let _g = common::core_lock();
-    let mut core = slot_retro::LibretroCore::open(&path).expect("open gpsp");
+    let Some(mut core) = open_host_core(&dylib_for(Core::Gpsp)) else {
+        return;
+    };
     slot::core::apply_core_options(
         &mut core,
         Core::Gpsp,
@@ -152,13 +151,10 @@ fn gpsp_is_left_on_its_own_boot_default_when_the_card_has_no_bios() {
 
 #[test]
 fn mgba_is_given_its_own_frameskip_and_none_of_gpsps() {
-    let path = dylib_for(Core::Mgba);
-    if !path.exists() {
-        eprintln!("no mGBA dylib on this host, skipping");
-        return;
-    }
     let _g = common::core_lock();
-    let mut core = slot_retro::LibretroCore::open(&path).expect("open mgba");
+    let Some(mut core) = open_host_core(&dylib_for(Core::Mgba)) else {
+        return;
+    };
     slot::core::apply_core_options(
         &mut core,
         Core::Mgba,
@@ -209,12 +205,10 @@ fn both_cores_are_told_about_colour_correction_in_their_own_words() {
         ),
     ] {
         let path = dylib_for(which);
-        if !path.exists() {
-            eprintln!("no {} dylib on this host, skipping", which.as_str());
-            continue;
-        }
         let _g = common::core_lock();
-        let mut core = slot_retro::LibretroCore::open(&path).expect("open the core");
+        let Some(mut core) = open_host_core(&path) else {
+            continue;
+        };
         for (colour, want) in [(true, on), (false, off)] {
             slot::core::apply_core_options(
                 &mut core,
@@ -243,13 +237,10 @@ fn both_cores_are_told_about_colour_correction_in_their_own_words() {
 
 #[test]
 fn gpsp_is_put_on_auto_frameskip() {
-    let path = dylib_for(Core::Gpsp);
-    if !path.exists() {
-        eprintln!("no gpSP dylib on this host, skipping");
-        return;
-    }
     let _g = common::core_lock();
-    let mut core = slot_retro::LibretroCore::open(&path).expect("open gpsp");
+    let Some(mut core) = open_host_core(&dylib_for(Core::Gpsp)) else {
+        return;
+    };
     slot::core::apply_core_options(
         &mut core,
         Core::Gpsp,
@@ -293,15 +284,14 @@ fn splash_plays(root: &std::path::Path, rom: &std::path::Path) -> bool {
 
 #[test]
 fn a_cart_boots_through_a_real_bios_and_the_splash_reaches_the_screen() {
-    if !dylib_for(Core::Gpsp).exists() {
-        eprintln!("no gpSP dylib on this host, skipping");
+    let _g = common::core_lock();
+    if open_host_core(&dylib_for(Core::Gpsp)).is_none() {
         return;
     }
     let Some((d, rom)) = root_with_bios_and_logo_cart() else {
         eprintln!("no real BIOS or no cart to lift a logo from on this host, skipping");
         return;
     };
-    let _g = common::core_lock();
     assert!(
         splash_plays(d.path(), &rom),
         "the cart went straight to the game with a real BIOS sitting in the content root"
@@ -310,15 +300,14 @@ fn a_cart_boots_through_a_real_bios_and_the_splash_reaches_the_screen() {
 
 #[test]
 fn a_cart_goes_straight_to_the_game_when_the_card_has_no_bios() {
-    if !dylib_for(Core::Gpsp).exists() {
-        eprintln!("no gpSP dylib on this host, skipping");
+    let _g = common::core_lock();
+    if open_host_core(&dylib_for(Core::Gpsp)).is_none() {
         return;
     }
     let Some((d, rom)) = root_with_bios_and_logo_cart() else {
         eprintln!("no real BIOS or no cart to lift a logo from on this host, skipping");
         return;
     };
-    let _g = common::core_lock();
     std::fs::remove_file(d.path().join("BIOS").join("gba_bios.bin")).unwrap();
     assert!(
         !splash_plays(d.path(), &rom),
@@ -370,15 +359,14 @@ fn a_published_frame_is_the_splash(
 
 #[test]
 fn the_splash_plays_on_a_fresh_start_and_never_over_a_resume() {
-    if !dylib_for(Core::Gpsp).exists() {
-        eprintln!("no gpSP dylib on this host, skipping");
+    let _g = common::core_lock();
+    if open_host_core(&dylib_for(Core::Gpsp)).is_none() {
         return;
     }
     let Some((d, rom)) = root_with_bios_and_logo_cart() else {
         eprintln!("no real BIOS or no cart to lift a logo from on this host, skipping");
         return;
     };
-    let _g = common::core_lock();
 
     let state = {
         use slot_retro::ButtonMask;
@@ -467,11 +455,14 @@ fn a_gpsp_cart_runs_the_dylib_planted_under_its_own_name_through_the_session() {
     use slot_store::SELECTED_CORE_FILE;
     use std::time::{Duration, Instant};
 
+    let _g = common::core_lock();
     let Some(mgba) = common::vendored_core() else {
         eprintln!("no host-openable dylib on this machine, skipping");
         return;
     };
-    let _g = common::core_lock();
+    if open_host_core(&mgba).is_none() {
+        return;
+    }
 
     let d = common::tmp_root_with_real_carts(&["Emerald"]);
     std::fs::write(d.path().join(SELECTED_CORE_FILE), "Emerald = gpsp\n").unwrap();
@@ -656,11 +647,14 @@ fn changing_the_ini_mid_session_does_not_move_an_ejected_carts_resume() {
 fn open_core_reaches_a_gpsp_named_dylib_under_the_content_roots_system_directory() {
     use slot_retro::ButtonMask;
 
+    let _g = common::core_lock();
     let Some(mgba) = common::vendored_core() else {
         eprintln!("no host-openable dylib on this machine, skipping");
         return;
     };
-    let _g = common::core_lock();
+    if open_host_core(&mgba).is_none() {
+        return;
+    }
     let d = common::tmp_root_with_real_carts(&["Probe"]);
     let planted = d
         .path()
@@ -772,13 +766,12 @@ fn seconds_of_day() -> u32 {
 fn keeps_time_while_off(which: Core) {
     use slot_retro::{ButtonMask, RetroCore};
     let path = dylib_for(which);
-    if !path.exists() {
-        eprintln!("no {} dylib on this host, skipping", which.as_str());
+    let _g = common::core_lock();
+    if open_host_core(&path).is_none() {
         return;
     }
     let rom =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/rtc_probe/probe.gba");
-    let _g = common::core_lock();
     let boot = |state: Option<&[u8]>| {
         let mut core = slot_retro::LibretroCore::open(&path).expect("open the core");
         slot::core::apply_core_options(&mut core, which, Platform::Gba, "auto", false, false, None);
@@ -832,8 +825,8 @@ fn a_paused_refresh_shows_a_colour_change_on_the_first_toggle() {
 
     let _g = common::core_lock();
     let from = common::repo_root().join("sdcard/Games/GBA/Metroid Fusion.gba");
-    if !from.exists() || !dylib_for(Core::Gpsp).exists() {
-        eprintln!("no gpSP or no GBA cart on this machine, skipping");
+    if !from.exists() || open_host_core(&dylib_for(Core::Gpsp)).is_none() {
+        eprintln!("no host-loadable gpSP or no GBA cart on this machine, skipping");
         return;
     }
     let d = common::tmp_root_with_carts(&[]);
