@@ -498,7 +498,7 @@ impl Default for ApexState {
             bgm_enabled: false,
             bgm_volume: 45,
             bgm_shuffle: true,
-            menu_haptics: true,
+            menu_haptics: false,
             rumble_level: RumbleLevel::Medium,
             power_profile: PowerProfile::Balanced,
             hardware_sleep: true,

@@ -616,7 +616,7 @@ onMounted(loadAll)
             :checked="state.menuHaptics"
             @change="savePatch({ menuHaptics: ($event.target as HTMLInputElement).checked })"
           />
-          <span>{{ t('Menu Haptics', 'Háptica en menús y logros') }}</span>
+          <span>{{ t('Achievement Unlock Haptics', 'Vibración al desbloquear logros') }}</span>
         </label>
       </div>
 

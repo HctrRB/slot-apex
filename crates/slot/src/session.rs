@@ -199,18 +199,13 @@ impl Session {
         self.app.set_rumble(scaled);
     }
 
-    /// Fires a crisp haptic tick (`ms`) when `menu_haptics` and device rumble are enabled.
-    pub fn trigger_haptic_ms(&mut self, ms: u64, strength: u16) {
+    /// Fires a crisp 25 ms haptic tick on RetroAchievement unlock when `menu_haptics` is on.
+    pub fn trigger_haptic_tick(&mut self) {
         if !self.app.apex_snapshot().menu_haptics || !self.app.rumble_enabled() {
             return;
         }
-        self.haptic_until = Some(Instant::now() + Duration::from_millis(ms));
-        self.rumble(strength);
-    }
-
-    /// Fires a crisp 25 ms haptic tick (e.g. on RetroAchievement unlock) when `menu_haptics` is on.
-    pub fn trigger_haptic_tick(&mut self) {
-        self.trigger_haptic_ms(25, 0x9000);
+        self.haptic_until = Some(Instant::now() + Duration::from_millis(25));
+        self.rumble(0x9000);
     }
 
     pub fn prefetching(&self) -> Option<&std::path::Path> {
@@ -471,31 +466,7 @@ impl Session {
             _ => {}
         }
         let menu = self.overlaid();
-        let in_ui_nav = menu
-            || matches!(
-                self.app.phase(),
-                Phase::Shelf | Phase::QuickMenu { .. } | Phase::Polaroids { .. }
-            );
         self.bridge_link(|app| app.apply(action));
-        if matches!(
-            action,
-            Action::ShelfLeft
-                | Action::ShelfRight
-                | Action::PreviousShelf
-                | Action::NextShelf
-                | Action::QuickMenu
-                | Action::GameMenu
-                | Action::MenuButton
-                | Action::Insert
-                | Action::Eject
-        ) || (in_ui_nav
-            && matches!(
-                action,
-                Action::GbaDown(Btn::Up | Btn::Down | Btn::Left | Btn::Right | Btn::A | Btn::B)
-            ))
-        {
-            self.trigger_haptic_ms(12, 0x4800);
-        }
         if matches!(
             action,
             Action::VolumeUp | Action::VolumeDown | Action::MuteToggle
