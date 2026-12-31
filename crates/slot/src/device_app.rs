@@ -319,6 +319,19 @@ pub fn run() {
                         pacer = FramePacer::new(Instant::now());
                         continue;
                     }
+                    // Guard quick close/open flicks right around the 350 ms threshold:
+                    // if the physical hall sensor already reads open, wake instead of suspending.
+                    if paths.lid_open() == Some(true) {
+                        input.sync_lid_state(false);
+                        frontend.app_mut().wake_from_hardware_sleep();
+                        doze_started = None;
+                        doze_slept_secs = 0.0;
+                        suspend_failed_this_doze = false;
+                        suspend_retries = 0;
+                        last_activity = Instant::now();
+                        pacer = FramePacer::new(Instant::now());
+                        continue;
+                    }
                     frontend.app_mut().sync_led_for_sleep();
                     let woke = paths.suspend(remaining);
                     if woke.slept {

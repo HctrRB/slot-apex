@@ -19,6 +19,8 @@ const SYS: &str = "/sys/class/input";
 const PSY: &str = "/sys/class/power_supply";
 
 const LID_POLL_MS: Millis = 400;
+const LID_POLL_CLOSED_MS: Millis = 120;
+const LID_WAKE_GRACE: Duration = Duration::from_millis(750);
 
 struct IdleWake {
     seq: Mutex<u64>,
@@ -62,9 +64,10 @@ pub struct DeviceInput {
     wake: Arc<IdleWake>,
     stick: Arc<AtomicBool>,
     right_stick: Arc<AtomicBool>,
-    hall: Option<PathBuf>,
+    hall: Option<slot_power::LidSensor>,
     lid_shut: Option<bool>,
     next_lid_poll: Millis,
+    lid_wake_until: Option<Instant>,
     touch: Option<super::touch::Touch>,
 }
 
@@ -174,15 +177,23 @@ impl DeviceInput {
                     )
                 });
         }
+        let hall = (Path::new(PSY).exists())
+            .then(|| {
+                slot_power::LidSensor::find(Path::new("/sys")).inspect(|lid| {
+                    let _ = lid.open();
+                })
+            })
+            .flatten();
         DeviceInput {
             held,
             pending,
             wake,
             stick,
             right_stick,
-            hall: find_hall(Path::new(PSY)),
+            hall,
             lid_shut: None,
             next_lid_poll: 0,
+            lid_wake_until: None,
             touch: (keymap == Keymap::DsOs)
                 .then(|| super::touch::open(dev, sys))
                 .flatten(),
@@ -209,6 +220,7 @@ impl DeviceInput {
     pub fn sync_lid_state(&mut self, shut: bool) {
         self.lid_shut = Some(shut);
         self.next_lid_poll = 0;
+        self.lid_wake_until = (!shut).then(|| Instant::now() + LID_WAKE_GRACE);
     }
 
     pub fn held_at_open(&self) -> &[Btn] {
@@ -481,23 +493,42 @@ impl DeviceInput {
     }
 
     fn read_lid(&self) -> Option<bool> {
-        let raw = std::fs::read_to_string(self.hall.as_ref()?).ok()?;
-        match raw.trim() {
-            "0" => Some(true),
-            "1" => Some(false),
-            _ => None,
-        }
+        self.hall.as_ref()?.open().map(|open| !open)
+    }
+
+    fn in_wake_grace(&self) -> bool {
+        self.lid_wake_until
+            .is_some_and(|until| Instant::now() < until)
     }
 }
 
 impl InputSource for DeviceInput {
     fn poll(&mut self, now: Millis) -> Vec<RawEvent> {
         let mut out = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
+        // Ignore stale SW_LID close edges arriving while the raw sensor reports the lid open.
+        if out.iter().any(|ev| matches!(ev, RawEvent::Down(Btn::Lid))) {
+            let physically_open = self.read_lid() == Some(false);
+            if physically_open || self.in_wake_grace() {
+                out.retain(|ev| !matches!(ev, RawEvent::Down(Btn::Lid)));
+                self.lid_shut = Some(false);
+            }
+        }
         if self.hall.is_some() && now >= self.next_lid_poll {
-            self.next_lid_poll = now + LID_POLL_MS;
+            let gap = if self.lid_shut == Some(true) {
+                LID_POLL_CLOSED_MS
+            } else {
+                LID_POLL_MS
+            };
+            self.next_lid_poll = now + gap;
             if let Some(shut) = self.read_lid() {
+                if shut && self.in_wake_grace() {
+                    return out;
+                }
                 if self.lid_shut != Some(shut) {
                     self.lid_shut = Some(shut);
+                    if !shut {
+                        self.lid_wake_until = None;
+                    }
                     out.push(if shut {
                         RawEvent::Down(Btn::Lid)
                     } else {
@@ -508,19 +539,6 @@ impl InputSource for DeviceInput {
         }
         out
     }
-}
-
-fn find_hall(psy: &Path) -> Option<PathBuf> {
-    let mut supplies: Vec<PathBuf> = std::fs::read_dir(psy)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .collect();
-    supplies.sort();
-    supplies
-        .into_iter()
-        .map(|d| d.join("hallkey"))
-        .find(|p| p.is_file())
 }
 
 #[cfg(test)]
@@ -550,13 +568,64 @@ mod tests {
             hall: None,
             lid_shut: Some(true),
             next_lid_poll: 999,
+            lid_wake_until: None,
             touch: None,
         };
         input.sync_lid_state(false);
         assert_eq!(input.lid_shut, Some(false));
         assert_eq!(input.next_lid_poll, 0);
+        assert!(input.in_wake_grace());
         assert!(!input.wait_for_event(Duration::from_millis(10)));
         input.pending.lock().unwrap().push(RawEvent::Down(Btn::A));
         assert!(input.wait_for_event(Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn stale_hallkey_zero_with_raw_gpio_open_wakes_and_does_not_reclose() {
+        let dir = tempfile::tempdir().unwrap();
+        let hall = dir.path().join("hallkey");
+        let gpio = dir.path().join("gpio");
+        std::fs::write(&hall, "1\n").unwrap();
+        std::fs::write(
+            &gpio,
+            " gpio-135 (                    |hall switch         ) in  hi    \n",
+        )
+        .unwrap();
+        let sensor = slot_power::LidSensor::new(hall.clone(), Some(gpio.clone()));
+        assert_eq!(sensor.open(), Some(true));
+
+        let mut input = DeviceInput {
+            held: Vec::new(),
+            pending: Arc::new(Mutex::new(Vec::new())),
+            wake: Arc::new(IdleWake::new()),
+            stick: Arc::new(AtomicBool::new(false)),
+            right_stick: Arc::new(AtomicBool::new(false)),
+            hall: Some(sensor),
+            lid_shut: Some(true),
+            next_lid_poll: 0,
+            lid_wake_until: None,
+            touch: None,
+        };
+        // Simulate quick open where driver left hallkey stuck at 0 while physical GPIO is hi.
+        std::fs::write(&hall, "0\n").unwrap();
+        let evs = input.poll(0);
+        assert_eq!(evs, vec![RawEvent::Up(Btn::Lid)]);
+        assert_eq!(input.lid_shut, Some(false));
+
+        // Even after sync_lid_state(false), stale hallkey=0 with raw GPIO hi never re-closes.
+        input.sync_lid_state(false);
+        input.pending.lock().unwrap().push(RawEvent::Down(Btn::Lid));
+        assert!(input.poll(1000).is_empty());
+        assert_eq!(input.lid_shut, Some(false));
+
+        // Real close (raw GPIO lo) fires immediately once wake grace ends.
+        input.lid_wake_until = None;
+        std::fs::write(
+            &gpio,
+            " gpio-135 (                    |hall switch         ) in  lo    \n",
+        )
+        .unwrap();
+        assert_eq!(input.poll(2000), vec![RawEvent::Down(Btn::Lid)]);
+        assert_eq!(input.lid_shut, Some(true));
     }
 }
