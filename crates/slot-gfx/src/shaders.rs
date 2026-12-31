@@ -94,7 +94,7 @@ vec3 apply_cc(vec3 c, float mode) {
             0.04 * lin.r + 0.16 * lin.g + 0.80 * lin.b
         );
         return pow(clamp(out_lin, 0.0, 1.0), vec3(1.0 / 2.2));
-    } else {
+    } else if (mode < 2.5) {
         vec3 lin = pow(max(c, vec3(0.0)), vec3(2.35));
         vec3 out_lin = vec3(
             0.86 * lin.r + 0.12 * lin.g + 0.02 * lin.b,
@@ -102,6 +102,14 @@ vec3 apply_cc(vec3 c, float mode) {
             0.02 * lin.r + 0.14 * lin.g + 0.84 * lin.b
         );
         return pow(clamp(out_lin, 0.0, 1.0), vec3(1.0 / 2.2));
+    } else {
+        vec3 lin = pow(max(c, vec3(0.0)), vec3(2.4 / 1.02));
+        vec3 out_lin = vec3(
+            0.714 * lin.r + 0.251 * lin.g,
+            0.071 * lin.r + 0.643 * lin.g + 0.216 * lin.b,
+            0.071 * lin.r + 0.216 * lin.g + 0.643 * lin.b
+        );
+        return clamp(pow(max(out_lin, vec3(0.0)), vec3(2.4 / 3.6)) * 1.01, 0.0, 1.0);
     }
 }
 const vec3 offsets = vec3(3.141592654) * vec3(1.0 / 2.0, 1.0 / 2.0 - 2.0 / 3.0, 1.0 / 2.0 - 4.0 / 3.0);
@@ -528,13 +536,22 @@ void main() {
             0.09 * lin.r + 0.78 * lin.g + 0.13 * lin.b,
             0.04 * lin.r + 0.16 * lin.g + 0.80 * lin.b
         );
-    } else {
+    } else if (u_cc < 2.5) {
         vec3 lin = pow(max(c, vec3(0.0)), vec3(2.35));
         out_lin = vec3(
             0.86 * lin.r + 0.12 * lin.g + 0.02 * lin.b,
             0.10 * lin.r + 0.76 * lin.g + 0.14 * lin.b,
             0.02 * lin.r + 0.14 * lin.g + 0.84 * lin.b
         );
+    } else {
+        vec3 lin = pow(max(c, vec3(0.0)), vec3(2.4 / 1.02));
+        vec3 mapped = vec3(
+            0.714 * lin.r + 0.251 * lin.g,
+            0.071 * lin.r + 0.643 * lin.g + 0.216 * lin.b,
+            0.071 * lin.r + 0.216 * lin.g + 0.643 * lin.b
+        );
+        FRAG_COLOR = vec4(clamp(pow(max(mapped, vec3(0.0)), vec3(2.4 / 3.6)) * 1.01, 0.0, 1.0), 1.0);
+        return;
     }
     FRAG_COLOR = vec4(pow(clamp(out_lin, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }

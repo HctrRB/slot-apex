@@ -405,6 +405,7 @@ fn rumble_and_fast_forward_sound_flip_on_either_arrow_and_save() {
 
 #[test]
 fn each_systems_colour_correction_flips_on_either_arrow_and_saves_alone() {
+    use slot_store::ColourMode;
     let saved = |d: &TempDir| {
         let s = read_slot_state(d.path());
         (
@@ -425,20 +426,22 @@ fn each_systems_colour_correction_flips_on_either_arrow_and_saves_alone() {
             Some(QuickValue::Off),
             "{row:?} did not open on the default, which is off"
         );
-        for (btn, want) in [
-            (Btn::Right, true),
-            (Btn::Left, false),
-            (Btn::Left, true),
-            (Btn::Right, false),
+        for (btn, want, shown) in [
+            (Btn::Right, ColourMode::On, QuickValue::On),
+            (Btn::Right, ColourMode::GbaOld, QuickValue::GbaOld),
+            (Btn::Right, ColourMode::Off, QuickValue::Off),
+            (Btn::Left, ColourMode::GbaOld, QuickValue::GbaOld),
+            (Btn::Left, ColourMode::On, QuickValue::On),
+            (Btn::Left, ColourMode::Off, QuickValue::Off),
         ] {
             press(&mut a, btn);
             let both = match row {
-                QuickRow::GbaColourCorrection => (want, false, false),
-                QuickRow::GbColourCorrection => (false, want, false),
-                _ => (false, false, want),
+                QuickRow::GbaColourCorrection => (want, ColourMode::Off, ColourMode::Off),
+                QuickRow::GbColourCorrection => (ColourMode::Off, want, ColourMode::Off),
+                _ => (ColourMode::Off, ColourMode::Off, want),
             };
             assert_eq!(saved(&d), both, "{row:?} {btn:?}");
-            assert_eq!(a.quick_value(row), Some(QuickValue::flag(want)));
+            assert_eq!(a.quick_value(row), Some(shown));
         }
     }
 }
@@ -628,8 +631,16 @@ fn colour_correction_leaves_the_settings_around_it_alone() {
     open_at(&mut a, QuickRow::GbaColourCorrection);
     press(&mut a, Btn::Right);
     let s = read_slot_state(d.path());
-    assert!(s.colour_correction_gba, "the row never took");
-    assert!(!s.colour_correction_gb, "the Game Boy picture changed too");
+    assert_eq!(
+        s.colour_correction_gba,
+        slot_store::ColourMode::On,
+        "the row never took"
+    );
+    assert_eq!(
+        s.colour_correction_gb,
+        slot_store::ColourMode::Off,
+        "the Game Boy picture changed too"
+    );
     assert_eq!(
         (s.ff_speed, s.ff_sound, s.rumble),
         (

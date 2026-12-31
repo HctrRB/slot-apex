@@ -1145,10 +1145,11 @@ pub enum QuickValue {
     Boost6db,
     English,
     Spanish,
+    GbaOld,
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 72] = [
+    pub const ALL: [QuickValue; 73] = [
         QuickValue::Speed1_5,
         QuickValue::Speed2,
         QuickValue::Speed3,
@@ -1221,6 +1222,7 @@ impl QuickValue {
         QuickValue::Boost6db,
         QuickValue::English,
         QuickValue::Spanish,
+        QuickValue::GbaOld,
     ];
 
     pub const LEVELS: [QuickValue; 16] = [
@@ -1329,6 +1331,7 @@ impl QuickValue {
             QuickValue::Boost6db => "+6 dB",
             QuickValue::English => "English",
             QuickValue::Spanish => "Español",
+            QuickValue::GbaOld => "GBA Old",
         }
     }
 

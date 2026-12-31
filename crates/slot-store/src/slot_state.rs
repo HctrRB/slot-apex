@@ -461,6 +461,44 @@ impl Blending {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum ColourMode {
+    #[default]
+    Off,
+    On,
+    GbaOld,
+}
+
+impl ColourMode {
+    pub const ALL: [ColourMode; 3] = [ColourMode::Off, ColourMode::On, ColourMode::GbaOld];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            ColourMode::Off => "0",
+            ColourMode::On => "1",
+            ColourMode::GbaOld => "old",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<ColourMode> {
+        match value.trim() {
+            "0" => Some(ColourMode::Off),
+            "1" => Some(ColourMode::On),
+            "old" | "gba-color-old" | "gba_old" => Some(ColourMode::GbaOld),
+            _ => None,
+        }
+    }
+
+    pub fn is_on(self) -> bool {
+        !matches!(self, ColourMode::Off)
+    }
+
+    pub fn step(self, right: bool) -> ColourMode {
+        let i = ColourMode::ALL.iter().position(|&m| m == self).unwrap_or(0);
+        ColourMode::ALL[if right { (i + 1) % 3 } else { (i + 2) % 3 }]
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SlotState {
     pub cart: Option<String>,
@@ -481,9 +519,9 @@ pub struct SlotState {
     pub rumble: bool,
     pub ff_speed: u8,
     pub ff_sound: bool,
-    pub colour_correction_gba: bool,
-    pub colour_correction_gb: bool,
-    pub colour_correction_gbc: bool,
+    pub colour_correction_gba: ColourMode,
+    pub colour_correction_gb: ColourMode,
+    pub colour_correction_gbc: ColourMode,
     pub shader_gba: Shader,
     pub shader_gb: Shader,
     pub shader_gbc: Shader,
@@ -695,9 +733,9 @@ impl Default for SlotState {
             rumble: true,
             ff_speed: FF_SPEED_DEFAULT,
             ff_sound: false,
-            colour_correction_gba: false,
-            colour_correction_gb: false,
-            colour_correction_gbc: false,
+            colour_correction_gba: ColourMode::Off,
+            colour_correction_gb: ColourMode::Off,
+            colour_correction_gbc: ColourMode::Off,
             shader_gba: Shader::Grid,
             shader_gb: Shader::Simpletex,
             shader_gbc: Shader::Simpletex,
@@ -830,8 +868,8 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         s.rumble as u8,
         ff_speed_text(s.ff_speed),
         s.ff_sound as u8,
-        s.colour_correction_gba as u8,
-        s.colour_correction_gb as u8,
+        s.colour_correction_gba.key(),
+        s.colour_correction_gb.key(),
         s.shader_gba.name(),
         s.shader_gb.name(),
         s.rewind as u8,
@@ -843,7 +881,7 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
     );
     text.push_str(&format!(
         "colour_correction_gbc={}\n",
-        s.colour_correction_gbc as u8
+        s.colour_correction_gbc.key()
     ));
     text.push_str(&format!("shader_gbc={}\n", s.shader_gbc.name()));
     if let Some(name) = s.custom_shader_gba.as_deref() {
@@ -1051,10 +1089,10 @@ fn parse(text: &str) -> Option<SlotState> {
             "rumble" => rumble = flag(value),
             "ff_speed" => ff_speed = ff_speed_value(value),
             "ff_sound" => ff_sound = flag(value),
-            "colour_correction" => colour_correction = flag(value),
-            "colour_correction_gba" => colour_correction_gba = flag(value),
-            "colour_correction_gb" => colour_correction_gb = flag(value),
-            "colour_correction_gbc" => colour_correction_gbc = flag(value),
+            "colour_correction" => colour_correction = ColourMode::parse(value),
+            "colour_correction_gba" => colour_correction_gba = ColourMode::parse(value),
+            "colour_correction_gb" => colour_correction_gb = ColourMode::parse(value),
+            "colour_correction_gbc" => colour_correction_gbc = ColourMode::parse(value),
             "ghosting_gba" => ghosting_gba = flag(value),
             "ghosting_gb" => ghosting_gb = flag(value),
             "ghosting_gbc" => ghosting_gbc = flag(value),

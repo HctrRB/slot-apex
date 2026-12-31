@@ -153,7 +153,11 @@ fn the_cards_setting_reaches_the_core_through_the_session() {
         std::fs::copy(&dylib, d.path().join("System/mgba_libretro.dylib")).expect("plant a core");
         let state = SlotState {
             clock_set: true,
-            colour_correction_gba: colour,
+            colour_correction_gba: if colour {
+                slot_store::ColourMode::On
+            } else {
+                slot_store::ColourMode::Off
+            },
             ..SlotState::default()
         };
         write_slot_state(d.path(), &state).expect("write slot.state");

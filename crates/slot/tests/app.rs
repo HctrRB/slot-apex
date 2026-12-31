@@ -2240,7 +2240,7 @@ fn the_colour_shortcut_flips_only_the_system_that_is_playing() {
     let saved = slot_store::read_slot_state(d.path());
     assert_eq!(
         (saved.colour_correction_gba, saved.colour_correction_gb),
-        (false, true),
+        (slot_store::ColourMode::Off, slot_store::ColourMode::On),
         "a Game Boy game's shortcut did not land on the Game Boy setting alone"
     );
 }
@@ -2261,7 +2261,11 @@ fn a_game_boy_color_game_keeps_its_own_colour_and_shader() {
             saved.colour_correction_gb,
             saved.colour_correction_gbc
         ),
-        (false, false, true),
+        (
+            slot_store::ColourMode::Off,
+            slot_store::ColourMode::Off,
+            slot_store::ColourMode::On
+        ),
         "a Game Boy Color game's colour shortcut did not land on GBC alone"
     );
     assert_eq!(
@@ -2278,11 +2282,11 @@ fn the_colour_shortcut_names_the_state_it_arrived_at() {
     let (mut s, _motor) = common::session_with_platform(d.path());
     s.app_mut().apply(slot_input::Action::Insert);
 
-    for _ in 0..2 {
-        let want = match s.app().colour_correction() {
-            true => slot_ui::Toast::ColourOff,
-            false => slot_ui::Toast::ColourOn,
-        };
+    for want in [
+        slot_ui::Toast::ColourOn,
+        slot_ui::Toast::ColourOld,
+        slot_ui::Toast::ColourOff,
+    ] {
         s.app_mut()
             .apply(slot_input::Action::ColourCorrectionToggle);
         assert_eq!(

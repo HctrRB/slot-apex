@@ -3,8 +3,8 @@ mod common;
 use common::tmp_root;
 use slot_store::{
     atomic_write, read_slot_state, sweep_temps, write_slot_state, Appearance, BezelPick, Blending,
-    Core, GbPalette, Platform, Recent, Scale, Shader, SlotState, Stretch, WallpaperPick,
-    WallpaperTint, Zone, FF_SPEEDS, FF_SPEED_DEFAULT,
+    ColourMode, Core, GbPalette, Platform, Recent, Scale, Shader, SlotState, Stretch,
+    WallpaperPick, WallpaperTint, Zone, FF_SPEEDS, FF_SPEED_DEFAULT,
 };
 use tempfile::tempdir;
 
@@ -275,11 +275,11 @@ fn a_first_boot_rumbles_and_fast_forwards_silently_at_the_default() {
     assert_eq!(s.ff_speed, FF_SPEED_DEFAULT);
     assert!(!s.ff_sound, "boots with fast forward audible");
     assert!(
-        !s.colour_correction_gba,
+        !s.colour_correction_gba.is_on(),
         "boots with the GBA picture tinted"
     );
     assert!(
-        !s.colour_correction_gb,
+        !s.colour_correction_gb.is_on(),
         "boots with the Game Boy picture tinted"
     );
     assert_eq!(s.shader_gba, Shader::Grid);
@@ -324,9 +324,9 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
             rumble: true,
             ff_speed: FF_SPEED_DEFAULT,
             ff_sound: false,
-            colour_correction_gba: false,
-            colour_correction_gb: false,
-            colour_correction_gbc: false,
+            colour_correction_gba: ColourMode::Off,
+            colour_correction_gb: ColourMode::Off,
+            colour_correction_gbc: ColourMode::Off,
             shader_gba: Shader::Grid,
             shader_gb: Shader::Simpletex,
             shader_gbc: Shader::Simpletex,
@@ -379,8 +379,8 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
         rumble: false,
         ff_speed: 8,
         ff_sound: true,
-        colour_correction_gba: true,
-        colour_correction_gb: false,
+        colour_correction_gba: ColourMode::On,
+        colour_correction_gb: ColourMode::Off,
         shader_gba: Shader::Dot,
         shader_gb: Shader::Off,
         resume_insert: false,
@@ -390,7 +390,7 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
         gb_palettes: true,
         gb_palette: GbPalette::parse("GBC Dark Green →A").unwrap(),
         wallpaper_tint: WallpaperTint::Medium,
-        colour_correction_gbc: true,
+        colour_correction_gbc: ColourMode::GbaOld,
         shader_gbc: Shader::Shimmerless,
         saturation: 4,
         contrast: 7,
@@ -433,7 +433,7 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
         "bezel_gbc=Pocket.png",
         "reflection_gba=1",
         "reflection_gb=0",
-        "colour_correction_gbc=1",
+        "colour_correction_gbc=old",
         "shader_gbc=shimmerless",
         "saturation=4",
         "contrast=7",
@@ -594,7 +594,13 @@ fn an_out_of_range_setting_falls_back_to_its_default() {
                 s.colour_correction_gba,
                 s.colour_correction_gb
             ),
-            (true, FF_SPEED_DEFAULT, false, false, false),
+            (
+                true,
+                FF_SPEED_DEFAULT,
+                false,
+                ColourMode::Off,
+                ColourMode::Off
+            ),
             "accepted {bad:?}"
         );
         assert_eq!(
@@ -717,8 +723,9 @@ fn a_card_with_one_colour_correction_setting_starts_both_systems_from_it() {
     let d = tmp_root();
     let known = "cart=Emerald\nbrightness=3\nblue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
     for (old, want) in [
-        ("colour_correction=1\n", true),
-        ("colour_correction=0\n", false),
+        ("colour_correction=1\n", ColourMode::On),
+        ("colour_correction=0\n", ColourMode::Off),
+        ("colour_correction=old\n", ColourMode::GbaOld),
     ] {
         std::fs::write(d.path().join("Config/slot.state"), format!("{known}{old}")).unwrap();
         let s = read_slot_state(d.path());
@@ -736,7 +743,7 @@ fn a_card_with_one_colour_correction_setting_starts_both_systems_from_it() {
     let s = read_slot_state(d.path());
     assert_eq!(
         (s.colour_correction_gba, s.colour_correction_gb),
-        (true, false),
+        (ColourMode::On, ColourMode::Off),
         "the old line overrode a system's own setting"
     );
 }
@@ -770,17 +777,23 @@ fn a_card_from_before_the_gbc_split_starts_gbc_from_the_gb_c_settings() {
     )
     .unwrap();
     let s = read_slot_state(d.path());
-    assert_eq!((s.colour_correction_gb, s.shader_gb), (true, Shader::Grid));
+    assert_eq!(
+        (s.colour_correction_gb, s.shader_gb),
+        (ColourMode::On, Shader::Grid)
+    );
     assert_eq!(
         (s.colour_correction_gbc, s.shader_gbc),
-        (true, Shader::Grid)
+        (ColourMode::On, Shader::Grid)
     );
     std::fs::write(
         d.path().join("Config/slot.state"),
         format!("{known}colour_correction=1\n"),
     )
     .unwrap();
-    assert!(read_slot_state(d.path()).colour_correction_gbc);
+    assert_eq!(
+        read_slot_state(d.path()).colour_correction_gbc,
+        ColourMode::On
+    );
     std::fs::write(
         d.path().join("Config/slot.state"),
         format!("{known}colour_correction_gb=1\nshader_gb=grid\ncolour_correction_gbc=0\nshader_gbc=off\n"),
@@ -789,7 +802,7 @@ fn a_card_from_before_the_gbc_split_starts_gbc_from_the_gb_c_settings() {
     let s = read_slot_state(d.path());
     assert_eq!(
         (s.colour_correction_gbc, s.shader_gbc),
-        (false, Shader::Off),
+        (ColourMode::Off, Shader::Off),
         "the GB settings overrode GBC's own"
     );
 }

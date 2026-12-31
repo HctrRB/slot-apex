@@ -22,6 +22,7 @@ pub enum Toast {
     BiosMismatch,
     ColourOn,
     ColourOff,
+    ColourOld,
     ShaderOff,
     ShaderLcd3x,
     ShaderGrid,
@@ -49,7 +50,7 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 36] = [
+    const FIXED: [Toast; 37] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::GameReset,
@@ -86,6 +87,7 @@ impl Toast {
         Toast::TintLow,
         Toast::TintMedium,
         Toast::TintHigh,
+        Toast::ColourOld,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -167,6 +169,7 @@ impl Toast {
             Toast::BiosMismatch => "BIOS does not match",
             Toast::ColourOn => "Correction On",
             Toast::ColourOff => "Correction Off",
+            Toast::ColourOld => "GBA Old",
             Toast::ShaderOff => "Shader: Off",
             Toast::ShaderLcd3x => "Shader: LCD",
             Toast::ShaderGrid => "Shader: Grid",

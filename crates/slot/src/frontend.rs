@@ -1363,15 +1363,18 @@ impl Frontend {
             .session
             .app()
             .authentic(self.session.app().playing_platform())
-            || !self.session.app().colour_correction()
         {
             slot_gfx::ColourCorrection::Off
         } else {
-            match self.session.app().playing_platform() {
-                Console::Gba | Console::Gbav => slot_gfx::ColourCorrection::Gba,
-                Console::Gb | Console::Gbc => slot_gfx::ColourCorrection::Gbc,
-                #[cfg(feature = "nds")]
-                Console::Nds => slot_gfx::ColourCorrection::Off,
+            match self.session.app().colour_mode() {
+                slot_store::ColourMode::Off => slot_gfx::ColourCorrection::Off,
+                slot_store::ColourMode::GbaOld => slot_gfx::ColourCorrection::GbaOld,
+                slot_store::ColourMode::On => match self.session.app().playing_platform() {
+                    Console::Gba | Console::Gbav => slot_gfx::ColourCorrection::Gba,
+                    Console::Gb | Console::Gbc => slot_gfx::ColourCorrection::Gbc,
+                    #[cfg(feature = "nds")]
+                    Console::Nds => slot_gfx::ColourCorrection::Off,
+                },
             }
         };
         compositor.set_colour_correction(cc_mode);

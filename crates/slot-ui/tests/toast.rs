@@ -42,7 +42,7 @@ fn the_link_ending_says_who_ended_it() {
 fn the_banner_says_what_happened_and_never_what_is_on_screen() {
     let all = Toast::all();
     assert_eq!(
-        all[..36],
+        all[..37],
         [
             Toast::StateSaved,
             Toast::StateLoaded,
@@ -80,18 +80,19 @@ fn the_banner_says_what_happened_and_never_what_is_on_screen() {
             Toast::TintLow,
             Toast::TintMedium,
             Toast::TintHigh,
+            Toast::ColourOld,
         ],
         "a banner was added or dropped: every face is uploaded by its place in this list"
     );
     let palettes = GbColors::all().count();
     assert_eq!(palettes, 49);
     assert_eq!(
-        all[36..36 + palettes],
+        all[37..37 + palettes],
         GbColors::all().map(Toast::Palette).collect::<Vec<_>>()[..],
         "the palette banners do not follow the fixed ones in palette order"
     );
     assert_eq!(
-        all[36 + palettes..],
+        all[37 + palettes..],
         QuickRow::ALL
             .into_iter()
             .filter(|r| r.binds())

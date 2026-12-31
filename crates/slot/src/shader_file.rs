@@ -41,10 +41,15 @@ pub fn list(root: &Path) -> Vec<String> {
     files
 }
 
-/// Lists supported single-pass `.glsl` and `.glslp` files in `Shaders/`.
+/// Lists supported single-pass `.glsl` and `.glslp` files in `Shaders/`, excluding
+/// `gba-color-old` which is built directly into the Color Correction setting.
 pub fn list_supported(root: &Path) -> Vec<String> {
     list(root)
         .into_iter()
+        .filter(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower != "gba-color-old.glsl" && lower != "gba-color-old.glslp"
+        })
         .filter(|name| load(root, name).is_ok())
         .collect()
 }
@@ -125,6 +130,7 @@ mod tests {
         let sdir = dir.path().join(DIR);
         std::fs::create_dir_all(&sdir).unwrap();
         std::fs::write(sdir.join("sharp.glsl"), "void main(){}").unwrap();
+        std::fs::write(sdir.join("gba-color-old.glsl"), "void main(){}").unwrap();
         std::fs::write(
             sdir.join("sharp.glslp"),
             "shaders = \"1\"\nshader0 = \"sharp.glsl\"\nfilter_linear0 = \"true\"\n",
@@ -138,7 +144,17 @@ mod tests {
         std::fs::write(sdir.join("readme.txt"), "ignored").unwrap();
 
         let listed = list(dir.path());
-        assert_eq!(listed, vec!["multi.glslp", "sharp.glsl", "sharp.glslp"]);
+        assert_eq!(
+            listed,
+            vec![
+                "gba-color-old.glsl",
+                "multi.glslp",
+                "sharp.glsl",
+                "sharp.glslp"
+            ]
+        );
+        let supported = list_supported(dir.path());
+        assert_eq!(supported, vec!["sharp.glsl", "sharp.glslp"]);
         let loaded = load(dir.path(), "sharp.glslp").unwrap();
         assert!(loaded.linear);
         assert_eq!(loaded.source, "void main(){}");

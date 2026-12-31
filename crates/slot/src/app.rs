@@ -3049,11 +3049,13 @@ impl App {
             QuickRow::FastForward => QuickValue::speed(self.state.ff_speed),
             QuickRow::FastForwardSound => Some(QuickValue::flag(self.state.ff_sound)),
             QuickRow::GbaColourCorrection => {
-                Some(QuickValue::flag(self.state.colour_correction_gba))
+                Some(colour_mode_value(self.state.colour_correction_gba))
             }
-            QuickRow::GbColourCorrection => Some(QuickValue::flag(self.state.colour_correction_gb)),
+            QuickRow::GbColourCorrection => {
+                Some(colour_mode_value(self.state.colour_correction_gb))
+            }
             QuickRow::GbcColourCorrection => {
-                Some(QuickValue::flag(self.state.colour_correction_gbc))
+                Some(colour_mode_value(self.state.colour_correction_gbc))
             }
             QuickRow::GbaShader => Some(shader_value(self.gba_shader())),
             QuickRow::GbShader => Some(shader_value(self.state.shader_gb)),
@@ -5430,22 +5432,30 @@ impl App {
         }
     }
 
+    pub fn colour_mode(&self) -> slot_store::ColourMode {
+        self.colour_mode_for(self.playing_platform())
+    }
+
     pub fn colour_correction(&self) -> bool {
-        self.colour_correction_for(self.playing_platform())
+        self.colour_mode().is_on()
     }
 
     pub fn playing_platform(&self) -> Platform {
         self.seated_cart().map_or(self.platform, |c| c.platform)
     }
 
-    pub fn colour_correction_for(&self, platform: Platform) -> bool {
+    pub fn colour_mode_for(&self, platform: Platform) -> slot_store::ColourMode {
         match platform {
             Platform::Gba | Platform::Gbav => self.state.colour_correction_gba,
             #[cfg(feature = "nds")]
-            Platform::Nds => false,
+            Platform::Nds => slot_store::ColourMode::Off,
             Platform::Gb => self.state.colour_correction_gb,
             Platform::Gbc => self.state.colour_correction_gbc,
         }
+    }
+
+    pub fn colour_correction_for(&self, platform: Platform) -> bool {
+        self.colour_mode_for(platform).is_on()
     }
 
     /// Whether Authentic lays the glass's reflection over this console's screen.
@@ -7820,15 +7830,15 @@ impl App {
             }
             QuickRow::FastForwardSound => s.ff_sound = !s.ff_sound,
             QuickRow::GbaColourCorrection => {
-                s.colour_correction_gba = !s.colour_correction_gba;
+                s.colour_correction_gba = s.colour_correction_gba.step(right);
                 self.colour_pending = Some(self.colour_correction());
             }
             QuickRow::GbColourCorrection => {
-                s.colour_correction_gb = !s.colour_correction_gb;
+                s.colour_correction_gb = s.colour_correction_gb.step(right);
                 self.colour_pending = Some(self.colour_correction());
             }
             QuickRow::GbcColourCorrection => {
-                s.colour_correction_gbc = !s.colour_correction_gbc;
+                s.colour_correction_gbc = s.colour_correction_gbc.step(right);
                 self.colour_pending = Some(self.colour_correction());
             }
             QuickRow::GbaShader | QuickRow::GbShader | QuickRow::GbcShader => unreachable!(),
@@ -8080,9 +8090,10 @@ impl App {
                 Platform::Gbc => QuickRow::GbcColourCorrection,
             };
             self.change_setting(row, true);
-            let said = match self.colour_correction() {
-                true => Toast::ColourOn,
-                false => Toast::ColourOff,
+            let said = match self.colour_mode() {
+                slot_store::ColourMode::Off => Toast::ColourOff,
+                slot_store::ColourMode::On => Toast::ColourOn,
+                slot_store::ColourMode::GbaOld => Toast::ColourOld,
             };
             self.hud.toast(said, self.now());
             return true;
@@ -17439,6 +17450,14 @@ fn stretch_value(stretch: Stretch) -> QuickValue {
     match stretch {
         Stretch::Classic => QuickValue::Classic,
         Stretch::FullScreen => QuickValue::FullScreen,
+    }
+}
+
+fn colour_mode_value(mode: slot_store::ColourMode) -> QuickValue {
+    match mode {
+        slot_store::ColourMode::Off => QuickValue::Off,
+        slot_store::ColourMode::On => QuickValue::On,
+        slot_store::ColourMode::GbaOld => QuickValue::GbaOld,
     }
 }
 

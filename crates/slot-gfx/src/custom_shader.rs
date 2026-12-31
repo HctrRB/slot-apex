@@ -24,6 +24,8 @@ pub enum ColourCorrection {
     Off,
     Gba,
     Gbc,
+    /// Classic Pokefan531 `gba-color-old.glsl` color transform.
+    GbaOld,
 }
 
 impl ColourCorrection {
@@ -32,6 +34,7 @@ impl ColourCorrection {
             ColourCorrection::Off => 0.0,
             ColourCorrection::Gba => 1.0,
             ColourCorrection::Gbc => 2.0,
+            ColourCorrection::GbaOld => 3.0,
         }
     }
 }
