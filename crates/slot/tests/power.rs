@@ -142,6 +142,27 @@ fn lid_close_turns_led_off_on_battery_keeps_charging_and_restores_on_open() {
 }
 
 #[test]
+fn power_tap_dozes_without_lid_flag_and_lid_close_marks_it() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let mut a = app_playing_in(d.path(), "Emerald");
+    assert!(!a.dozed_by_lid());
+
+    a.apply(Action::PowerPress);
+    a.apply(Action::PowerTap);
+    assert!(matches!(a.phase(), Phase::Doze { .. }));
+    assert!(!a.dozed_by_lid());
+    assert!(a.can_hardware_suspend());
+
+    // Closing the lid while already in power-button sleep transitions ownership to lid sleep.
+    a.apply(Action::LidClose);
+    assert!(a.dozed_by_lid());
+
+    a.apply(Action::LidOpen);
+    assert!(matches!(a.phase(), Phase::Playing { .. }));
+    assert!(!a.dozed_by_lid());
+}
+
+#[test]
 fn a_stray_doze_timeout_does_not_power_off_a_running_game() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut a = app_playing_in(d.path(), "Emerald");

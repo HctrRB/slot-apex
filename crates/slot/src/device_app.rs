@@ -233,6 +233,7 @@ pub fn run() {
     let mut doze_slept_secs: f64 = 0.0;
     let mut suspend_failed_this_doze = false;
     let mut suspend_retries: u32 = 0;
+    let mut power_resume_deadline: Option<Instant> = None;
     loop {
         let deadline = pacer.deadline(frontend.frame_clock(), Instant::now());
         if let Some(left) = deadline.checked_duration_since(Instant::now()) {
@@ -303,6 +304,22 @@ pub fn run() {
             ring.hush();
             ring.set_idle(true);
             ring.set_awake(false);
+            if let Some(deadline) = power_resume_deadline {
+                if Instant::now() >= deadline {
+                    power_resume_deadline = None;
+                    frontend.app_mut().wake_from_hardware_sleep();
+                    doze_started = None;
+                    doze_slept_secs = 0.0;
+                    suspend_failed_this_doze = false;
+                    suspend_retries = 0;
+                    last_activity = Instant::now();
+                    pacer = FramePacer::new(Instant::now());
+                    continue;
+                }
+                input.wait_for_event(deadline.saturating_duration_since(Instant::now()));
+                pacer = FramePacer::new(Instant::now());
+                continue;
+            }
             if entered.elapsed() >= Duration::from_millis(350)
                 && apex_live.hardware_sleep
                 && !suspend_failed_this_doze
@@ -319,9 +336,10 @@ pub fn run() {
                         pacer = FramePacer::new(Instant::now());
                         continue;
                     }
-                    // Guard quick close/open flicks right around the 350 ms threshold:
-                    // if the physical hall sensor already reads open, wake instead of suspending.
-                    if paths.lid_open() == Some(true) {
+                    // Guard quick close/open flicks right around the 350 ms threshold ONLY when
+                    // Doze was initiated by closing the lid; power-button sleep keeps working
+                    // even with the lid physically open.
+                    if frontend.app().dozed_by_lid() && paths.lid_open() == Some(true) {
                         input.sync_lid_state(false);
                         frontend.app_mut().wake_from_hardware_sleep();
                         doze_started = None;
@@ -340,6 +358,22 @@ pub fn run() {
                             "slot: hardware sleep resumed after {:.1}s (total {:.1}s / {}s)",
                             woke.slept_secs, doze_slept_secs, total_timeout
                         );
+                        if !frontend.app().dozed_by_lid() {
+                            if doze_slept_secs + entered.elapsed().as_secs_f64() + 5.0
+                                >= f64::from(total_timeout)
+                            {
+                                frontend.app_mut().on_doze_timeout();
+                            } else {
+                                // Give axp2202-pek up to 150 ms to deliver KEY_POWER while still
+                                // in Doze so PowerTap release is swallowed instead of re-dozing;
+                                // if no key event arrives, wake directly on the next loop pass.
+                                power_resume_deadline =
+                                    Some(Instant::now() + Duration::from_millis(150));
+                                input.wait_for_event(Duration::from_millis(150));
+                            }
+                            pacer = FramePacer::new(Instant::now());
+                            continue;
+                        }
                         match paths.lid_open() {
                             Some(true) => {
                                 input.sync_lid_state(false);
@@ -384,6 +418,7 @@ pub fn run() {
             doze_slept_secs = 0.0;
             suspend_failed_this_doze = false;
             suspend_retries = 0;
+            power_resume_deadline = None;
         }
         // Always render the real frame — removing broken 30 Hz BFI black-frame insertion
         // and dynamic PLL backlight blanking that caused screen flicker at 120 Hz.

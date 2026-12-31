@@ -728,6 +728,7 @@ pub struct App {
     quick_bt_faces: Option<[(TexId, u32, u32); 2]>,
     apex_snapshot: slot_store::ApexState,
     auto_dimmed: bool,
+    dozed_by_lid: bool,
     palette_live: bool,
     palette_pending: Option<GbColors>,
     sunlight_manual: Option<u8>,
@@ -1315,6 +1316,7 @@ impl App {
             quick_bt_faces: None,
             apex_snapshot: slot_store::ApexState::default(),
             auto_dimmed: false,
+            dozed_by_lid: false,
             palette_live: false,
             palette_pending: None,
             sunlight_manual: None,
@@ -6557,7 +6559,7 @@ impl App {
             return;
         }
         match action {
-            Action::LidClose => return self.doze(),
+            Action::LidClose => return self.doze_with(true),
             Action::LidOpen => return self.wake(),
             Action::PowerPress => {
                 if self.link_active() {
@@ -12020,7 +12022,7 @@ impl App {
         )
     }
 
-    fn doze(&mut self) {
+    fn doze_with(&mut self, by_lid: bool) {
         self.cancel_fetch_art();
         self.stop_romm();
         self.abandon_server();
@@ -12040,8 +12042,10 @@ impl App {
         self.forget_prompt = false;
         self.shot_wanted = false;
         if matches!(self.phase, Phase::Doze { .. }) {
+            self.dozed_by_lid |= by_lid;
             return;
         }
+        self.dozed_by_lid = by_lid;
         self.state_writer.flush();
         self.flush_resume();
         let cart = match &mut self.phase {
@@ -12069,6 +12073,7 @@ impl App {
         let Phase::Doze { cart } = &mut self.phase else {
             return;
         };
+        self.dozed_by_lid = false;
         self.phase = match cart.take() {
             Some(cart) => Phase::Playing { cart },
             None => Phase::Shelf,
@@ -12090,6 +12095,11 @@ impl App {
             return;
         }
         self.begin_power_off();
+    }
+
+    /// True when the current Doze was triggered by closing the lid rather than the power button.
+    pub fn dozed_by_lid(&self) -> bool {
+        self.dozed_by_lid
     }
 
     /// True when the device is in lid-closed Doze and safe to enter kernel suspend-to-RAM.
@@ -12145,7 +12155,7 @@ impl App {
         }
         match self.phase {
             Phase::Doze { .. } => self.wake(),
-            _ => self.doze(),
+            _ => self.doze_with(false),
         }
     }
 
