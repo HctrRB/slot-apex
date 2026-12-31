@@ -111,6 +111,37 @@ fn a_doze_that_outlasts_the_timeout_powers_off_by_itself() {
 }
 
 #[test]
+fn lid_close_turns_led_off_on_battery_keeps_charging_and_restores_on_open() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let mut a = app_playing_in(d.path(), "Emerald");
+    let (power, _) = common::panel_with_battery(d.path(), Duration::from_secs(60), 1, 70);
+    a.set_power(power);
+    a.tick_ms(60_000);
+    assert_eq!(a.led_state(), slot_power::LedState::Running);
+
+    a.apply(Action::LidClose);
+    assert_eq!(a.led_state(), slot_power::LedState::Off);
+    a.tick_ms(60_000);
+    assert_eq!(a.led_state(), slot_power::LedState::Off);
+
+    a.apply(Action::LidOpen);
+    assert_eq!(a.led_state(), slot_power::LedState::Running);
+
+    let mut charging = app_playing_in(d.path(), "Emerald");
+    let (power_c, _) = common::panel_with_battery(d.path(), Duration::from_secs(60), 2, 70);
+    charging.set_power(power_c);
+    charging.tick_ms(60_000);
+    assert_eq!(charging.led_state(), slot_power::LedState::Charging);
+    charging.apply(Action::LidClose);
+    assert_eq!(charging.led_state(), slot_power::LedState::Charging);
+
+    let mut night = slot_store::ApexState::default();
+    night.led_mode = slot_store::LedMode::NightOff;
+    charging.set_apex_snapshot(night);
+    assert_eq!(charging.led_state(), slot_power::LedState::Off);
+}
+
+#[test]
 fn a_stray_doze_timeout_does_not_power_off_a_running_game() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let mut a = app_playing_in(d.path(), "Emerald");

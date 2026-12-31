@@ -8767,6 +8767,13 @@ impl App {
 
     pub fn led_state(&self) -> LedState {
         let night_off = self.apex_snapshot.led_mode == slot_store::LedMode::NightOff;
+        if matches!(self.phase, Phase::Doze { .. }) {
+            return match self.battery.map(|b| b.charge) {
+                Some(Charge::Charging) if !night_off => LedState::Charging,
+                Some(Charge::Full) if !night_off => LedState::Charged,
+                _ => LedState::Off,
+            };
+        }
         let Some(b) = self.battery else {
             return if night_off {
                 LedState::Off
@@ -8796,6 +8803,12 @@ impl App {
         if let Some(power) = self.power.as_mut() {
             power.set_led(state);
         }
+    }
+
+    pub fn sync_led_for_sleep(&mut self) {
+        self.last_led = None;
+        let led = self.led_state();
+        self.set_led(led);
     }
 
     fn restock_recents(&mut self) {
@@ -12033,6 +12046,8 @@ impl App {
         self.polaroids = None;
         self.phase = Phase::Doze { cart };
         self.dozed_at = self.now();
+        let led = self.led_state();
+        self.set_led(led);
         self.radio.ask(RadioJob::Cool);
         if let Some(power) = &mut self.power {
             power.on_close();
@@ -12055,6 +12070,8 @@ impl App {
             self.state.high_refresh = false;
             self.persist();
         }
+        let led = self.led_state();
+        self.set_led(led);
     }
 
     pub fn on_doze_timeout(&mut self) {

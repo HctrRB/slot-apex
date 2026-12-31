@@ -319,6 +319,7 @@ pub fn run() {
                         pacer = FramePacer::new(Instant::now());
                         continue;
                     }
+                    frontend.app_mut().sync_led_for_sleep();
                     let woke = paths.suspend(remaining);
                     if woke.slept {
                         doze_slept_secs += woke.slept_secs;

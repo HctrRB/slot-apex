@@ -114,4 +114,20 @@ gauge 80 Discharging
 led_apex once
 expect "1/0" "" "normal mode restores green LED"
 
+printf '0\n' > "$PSY/hallkey"
+gauge 80 Discharging
+led_apex once
+expect "0/0" "" "closed lid turns off green LED on battery"
+gauge 50 Charging
+led_apex once
+expect "1/0" "" "closed lid keeps charging LED on"
+printf 'led_mode=night\n' > "$APEX"
+led_apex once
+expect "0/0" "" "closed lid in night mode keeps charging LED off"
+printf 'led_mode=normal\n' > "$APEX"
+printf '1\n' > "$PSY/hallkey"
+gauge 80 Discharging
+led_apex once
+expect "1/0" "" "opening lid restores green LED"
+
 echo "led: all passed"

@@ -13,6 +13,10 @@ led_night_off() {
 	[ -r "$APEX_STATE" ] && grep -Eq '^[[:space:]]*led_mode=(night|off)[[:space:]]*$' "$APEX_STATE"
 }
 
+lid_closed() {
+	[ -r "$PSY/hallkey" ] && read -r hall < "$PSY/hallkey" 2>/dev/null && [ "$hall" = 0 ]
+}
+
 read_or() {
 	if [ -r "$1" ] && read -r val < "$1" 2>/dev/null; then
 		printf '%s\n' "$val"
@@ -80,16 +84,32 @@ want() {
 	fi
 }
 
+step() {
+	if lid_closed; then
+		status="$(read_or "$PSY/status" "")"
+		case "$status" in
+		Charging | Full)
+			if led_night_off; then dark; else green; fi
+			;;
+		*)
+			dark
+			;;
+		esac
+	else
+		apply "$(want "$(last)")"
+	fi
+}
+
 case "${1:-loop}" in
 off)
 	dark
 	;;
 once)
-	apply "$(want "$(last)")"
+	step
 	;;
 loop)
 	while :; do
-		apply "$(want "$(last)")"
+		step
 		sleep "$INTERVAL"
 	done
 	;;
