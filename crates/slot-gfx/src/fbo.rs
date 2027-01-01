@@ -238,6 +238,10 @@ impl Compositor {
         self.sprites.update_texture(id, w, h, rgba);
     }
 
+    pub fn release_texture(&mut self, id: TexId) {
+        self.sprites.release_texture(id);
+    }
+
     pub fn grade(&self) -> crate::grade::ColorGrade {
         crate::grade::ColorGrade {
             gain: [

@@ -21,7 +21,6 @@ const LOG_SYNC: Duration = Duration::from_secs(15);
 pub fn run() {
     let mut cpu = slot_power::CpuGovernors::new();
     cpu.set(slot_power::CpuGovernor::Schedutil);
-    let _ = slot_power::tune_gpu_devfreq();
     slot::boot_time::mark("start");
     let _ = std::thread::Builder::new()
         .name("slot-fonts".into())
@@ -113,16 +112,8 @@ pub fn run() {
     let keymap = slot::input::evdev::Keymap::of_system();
     let mut input = DeviceInput::open(keymap, keymap.has_right_stick(&target), &root);
     slot::boot_time::mark("input");
-    // Spawn card housekeeping in parallel BEFORE boot video so it replaces U-Boot bootlogo with black.
-    let card = root.clone();
-    let _ = std::thread::Builder::new()
-        .name("slot-bootlogo".into())
-        .spawn(move || {
-            slot::bootlogo::refresh(&card);
-            slot::root::sweep_temps(&card);
-        });
-    // slot.apex: play startup boot video IMMEDIATELY and completely unskippable BEFORE Frontend boot.
-    // Only Vol+/Vol- respond during playback so the user can adjust volume live.
+    // slot.apex: play startup boot video IMMEDIATELY and completely unskippable BEFORE Frontend boot
+    // and BEFORE devfreq tuning or boot-resource remounts. Only Vol+/Vol- respond during playback.
     {
         struct RingHandle(std::sync::Arc<slot::audio::Ring>);
         impl slot::audio::AudioSink for RingHandle {
@@ -134,7 +125,10 @@ pub fn run() {
             }
         }
         let will_resume = early_state.resume_power_on && early_state.cart.is_some();
-        if let Some((new_vol, new_muted)) = slot::boot_video_player::play_startup_video(
+        let diag = boot_video_diag(&early_state, &apex);
+        platform.trace_boot_step(&diag);
+        platform.trace_boot_step("boot: video start");
+        if let Some((new_vol, new_muted)) = slot::boot_video_player::play_startup_video_traced(
             &root,
             &mut *surface,
             &mut compositor,
@@ -144,12 +138,24 @@ pub fn run() {
             early_state.volume,
             early_state.muted,
             will_resume,
+            &mut |step| platform.trace_boot_step(step),
         ) {
             early_state.volume = new_vol;
             early_state.muted = new_muted;
             let _ = slot_store::write_slot_state(&root, &early_state);
         }
+        platform.trace_boot_step("boot: video done");
     }
+    // Apply GPU devfreq tuning and run card/bootlogo housekeeping after the boot video finishes
+    // so neither DVFS transitions nor boot-resource mounts contend with playback.
+    let _ = slot_power::tune_gpu_devfreq();
+    let card = root.clone();
+    let _ = std::thread::Builder::new()
+        .name("slot-bootlogo".into())
+        .spawn(move || {
+            slot::bootlogo::refresh(&card);
+            slot::root::sweep_temps(&card);
+        });
     let mut frontend = Frontend::boot_with(Box::new(platform), sink);
     slot::boot_time::mark("frontend");
     frontend.set_left_stick(keymap.has_stick(&target));
@@ -596,6 +602,49 @@ fn draw_bottom(
     let swapped = surface.swap();
     surface.select_panel(0)?;
     swapped
+}
+
+fn boot_video_diag(state: &slot_store::SlotState, apex: &slot_store::ApexState) -> String {
+    let read_trim = |p: &str| {
+        std::fs::read_to_string(p)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "?".into())
+    };
+    let cap = read_trim("/sys/class/power_supply/axp2202-battery/capacity");
+    let status = read_trim("/sys/class/power_supply/axp2202-battery/status");
+    let volt = read_trim("/sys/class/power_supply/axp2202-battery/voltage_now");
+    let mut gpu = String::from("none");
+    if let Ok(entries) = std::fs::read_dir("/sys/class/devfreq") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let low = name.to_ascii_lowercase();
+            if low.contains("gpu") || low.contains("mali") {
+                let dir = entry.path();
+                let gov = std::fs::read_to_string(dir.join("governor"))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|_| "?".into());
+                let cur = std::fs::read_to_string(dir.join("cur_freq"))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|_| "?".into());
+                gpu = format!("{name}:{gov}@{cur}");
+                break;
+            }
+        }
+    }
+    format!(
+        "boot: video diag mode={} file={} bvv={} vol={} muted={} bri={} hr={} bat={}%({},{}) gpu={}",
+        apex.boot_video_mode.key(),
+        apex.boot_video_file,
+        apex.boot_video_volume.key(),
+        state.volume,
+        state.muted as u8,
+        state.brightness,
+        state.high_refresh as u8,
+        cap,
+        status,
+        volt,
+        gpu
+    )
 }
 
 fn sync_log_writes() {

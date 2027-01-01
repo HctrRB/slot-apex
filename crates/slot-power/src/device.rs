@@ -219,6 +219,10 @@ impl DevicePlatform {
         self.breadcrumb("boot: platform up, trace working");
     }
 
+    pub fn trace_boot_step(&self, step: &str) {
+        self.breadcrumb(step);
+    }
+
     pub fn report(&self) -> String {
         let leaf = |p: &Path| {
             p.file_name()

@@ -153,6 +153,7 @@ pub struct Sprites {
     prog: gl::types::GLuint,
     white: gl::types::GLuint,
     textures: Vec<gl::types::GLuint>,
+    tex_sizes: Vec<(u32, u32)>,
     u_rect: gl::types::GLint,
     u_colour: gl::types::GLint,
     u_turn: gl::types::GLint,
@@ -194,6 +195,7 @@ impl Sprites {
             prog,
             white,
             textures: Vec::new(),
+            tex_sizes: Vec::new(),
             u_rect,
             u_colour,
             u_turn,
@@ -233,35 +235,67 @@ impl Sprites {
     fn push(&mut self, w: u32, h: u32, rgba: &[u8], filter: gl::types::GLenum) -> TexId {
         let tex = crate::gl::texture(w, h, filter, gl::CLAMP_TO_EDGE, gl::RGBA, Some(rgba));
         self.textures.push(tex);
+        self.tex_sizes.push((w, h));
         TexId(self.textures.len() - 1)
     }
 
     pub fn update_texture(&mut self, id: TexId, w: u32, h: u32, rgba: &[u8]) {
-        let Some(tex) = self.textures.get(id.0) else {
+        let Some(tex) = self.textures.get(id.0).copied().filter(|&t| t != 0) else {
             return;
         };
         if rgba.len() < (w * h * 4) as usize {
             return;
         }
+        let same_size = self.tex_sizes.get(id.0).copied() == Some((w, h));
         unsafe {
-            gl::BindTexture(gl::TEXTURE_2D, *tex);
+            gl::BindTexture(gl::TEXTURE_2D, tex);
             gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
-            gl::TexImage2D(
-                gl::TEXTURE_2D,
-                0,
-                crate::gl::internal_format(gl::RGBA),
-                w as i32,
-                h as i32,
-                0,
-                gl::RGBA,
-                gl::UNSIGNED_BYTE,
-                rgba.as_ptr() as *const std::ffi::c_void,
-            );
+            if same_size {
+                gl::TexSubImage2D(
+                    gl::TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    w as i32,
+                    h as i32,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    rgba.as_ptr() as *const std::ffi::c_void,
+                );
+            } else {
+                gl::TexImage2D(
+                    gl::TEXTURE_2D,
+                    0,
+                    crate::gl::internal_format(gl::RGBA),
+                    w as i32,
+                    h as i32,
+                    0,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    rgba.as_ptr() as *const std::ffi::c_void,
+                );
+                if let Some(slot) = self.tex_sizes.get_mut(id.0) {
+                    *slot = (w, h);
+                }
+            }
+        }
+    }
+
+    pub fn release_texture(&mut self, id: TexId) {
+        let Some(slot) = self.textures.get_mut(id.0) else {
+            return;
+        };
+        if *slot != 0 {
+            unsafe { gl::DeleteTextures(1, slot) };
+            *slot = 0;
+        }
+        if let Some(size) = self.tex_sizes.get_mut(id.0) {
+            *size = (0, 0);
         }
     }
 
     pub fn source(&self, id: TexId) -> Option<gl::types::GLuint> {
-        self.textures.get(id.0).copied()
+        self.textures.get(id.0).copied().filter(|&t| t != 0)
     }
 
     pub fn draw(&self, items: &[Draw], quad: &Quad) {
@@ -283,8 +317,8 @@ impl Sprites {
                     h,
                     tex,
                     alpha,
-                } => match self.textures.get(tex.0) {
-                    Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], 0.0, whole),
+                } => match self.textures.get(tex.0).copied().filter(|&t| t != 0) {
+                    Some(t) => (x, y, w, h, t, [1.0, 1.0, 1.0, alpha], 0.0, whole),
                     None => continue,
                 },
                 Draw::Part {
@@ -295,8 +329,8 @@ impl Sprites {
                     tex,
                     alpha,
                     uv,
-                } => match self.textures.get(tex.0) {
-                    Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], 0.0, uv),
+                } => match self.textures.get(tex.0).copied().filter(|&t| t != 0) {
+                    Some(t) => (x, y, w, h, t, [1.0, 1.0, 1.0, alpha], 0.0, uv),
                     None => continue,
                 },
                 Draw::Turned {
@@ -307,8 +341,8 @@ impl Sprites {
                     tex,
                     alpha,
                     turn,
-                } => match self.textures.get(tex.0) {
-                    Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], turn, whole),
+                } => match self.textures.get(tex.0).copied().filter(|&t| t != 0) {
+                    Some(t) => (x, y, w, h, t, [1.0, 1.0, 1.0, alpha], turn, whole),
                     None => continue,
                 },
                 Draw::Quad {
@@ -316,10 +350,10 @@ impl Sprites {
                     tex,
                     uv,
                     alpha,
-                } => match self.textures.get(tex.0) {
+                } => match self.textures.get(tex.0).copied().filter(|&t| t != 0) {
                     Some(t) => {
                         corners = Some(c);
-                        (0.0, 0.0, 1.0, 1.0, *t, [1.0, 1.0, 1.0, alpha], 0.0, uv)
+                        (0.0, 0.0, 1.0, 1.0, t, [1.0, 1.0, 1.0, alpha], 0.0, uv)
                     }
                     None => continue,
                 },
@@ -370,7 +404,10 @@ impl Sprites {
         else {
             return;
         };
-        let (Some(pass), Some(tex)) = (&self.paper, self.textures.get(tex.0)) else {
+        let (Some(pass), Some(tex)) = (
+            &self.paper,
+            self.textures.get(tex.0).copied().filter(|&t| t != 0),
+        ) else {
             return;
         };
         let [x, y, w, h] = paper_bounds(pivot, scale, lift, fold, flap);
@@ -382,7 +419,7 @@ impl Sprites {
         unsafe {
             gl::BlendFunc(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
             gl::UseProgram(pass.prog);
-            gl::BindTexture(gl::TEXTURE_2D, *tex);
+            gl::BindTexture(gl::TEXTURE_2D, tex);
             gl::Uniform4f(pass.u_rect, left, top, right - left, bottom - top);
             gl::Uniform2f(pass.u_target, self.target.w, self.target.h);
             gl::Uniform2f(pass.u_pv, pivot[0], pivot[1]);
@@ -404,7 +441,11 @@ impl Sprites {
 impl Drop for Sprites {
     fn drop(&mut self) {
         unsafe {
-            gl::DeleteTextures(self.textures.len() as i32, self.textures.as_ptr());
+            for tex in &self.textures {
+                if *tex != 0 {
+                    gl::DeleteTextures(1, tex);
+                }
+            }
             gl::DeleteTextures(1, &self.white);
             gl::DeleteProgram(self.prog);
         }
