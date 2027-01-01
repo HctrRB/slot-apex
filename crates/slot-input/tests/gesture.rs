@@ -1390,3 +1390,17 @@ fn another_button_during_a_bound_press_calls_it_off() {
     g.feed(Down(A), 50);
     assert_eq!(g.feed(Up(X), 100), vec![]);
 }
+
+#[test]
+fn holding_menu_does_not_swallow_the_system_keys() {
+    for (key, want) in [
+        (Btn::Lid, LidClose),
+        (Btn::Power, PowerPress),
+        (VolUp, VolumeUp),
+        (VolDown, VolumeDown),
+    ] {
+        let mut g = gestures();
+        g.feed(Down(Menu), 0);
+        assert_eq!(g.feed(Down(key), 100), vec![want], "{key:?}");
+    }
+}

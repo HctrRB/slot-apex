@@ -6563,7 +6563,6 @@ impl App {
             Action::LidOpen => return self.wake(),
             Action::PowerPress => {
                 if self.link_active() {
-                    self.end_link();
                     return;
                 }
                 self.woke_on_press = matches!(self.phase, Phase::Doze { .. });
@@ -6572,10 +6571,24 @@ impl App {
                 }
                 return self.flush_resume();
             }
+            Action::PowerTap if self.link_active() => return,
             Action::PowerTap => return self.power_press(),
             Action::PowerHold => return self.hold_power(),
             Action::PowerOff => return,
             _ => {}
+        }
+        let level_key = matches!(
+            action,
+            Action::VolumeUp
+                | Action::VolumeDown
+                | Action::MuteToggle
+                | Action::BrightnessUp
+                | Action::BrightnessDown
+                | Action::BlueLightUp
+                | Action::BlueLightDown
+        );
+        if !matches!(self.phase, Phase::Doze { .. }) && level_key && self.adjust(action) {
+            return;
         }
         if matches!(self.phase, Phase::SetClock { .. }) && self.kid_locked() {
             if matches!(action, Action::GbaDown(Btn::A | Btn::B)) {
@@ -6615,18 +6628,7 @@ impl App {
         if self.invite.is_some() {
             return self.invite_input(action);
         }
-        let server_adjusts = matches!(
-            action,
-            Action::VolumeUp
-                | Action::VolumeDown
-                | Action::MuteToggle
-                | Action::BrightnessUp
-                | Action::BrightnessDown
-        );
-        let adjusts = self.fetch_art.is_some()
-            || self.studio.is_some()
-            || (self.server.is_some() && server_adjusts);
-        if adjusts && self.adjust(action) {
+        if (self.fetch_art.is_some() || self.studio.is_some()) && self.adjust(action) {
             return;
         }
         if self.fetch_art.is_some() {
